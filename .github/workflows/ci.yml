@@ -152,7 +152,7 @@ jobs:
         run: python scripts/check-observability-ui.py --output-dir artifacts/observability-ui
       - name: 保存中英文与小尺寸截图
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: privacy-ui-screenshots
           path: artifacts/privacy-ui/
@@ -160,7 +160,7 @@ jobs:
           retention-days: 14
       - name: 保存连接与工具弹窗截图
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: integrations-ui-screenshots
           path: artifacts/integrations-ui/
@@ -168,7 +168,7 @@ jobs:
           retention-days: 14
       - name: 保存开发者设置截图
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: observability-ui-screenshots
           path: artifacts/observability-ui/
@@ -176,7 +176,7 @@ jobs:
           retention-days: 14
       - name: 保存会话输入截图
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: chat-composer-ui-screenshots
           path: artifacts/chat-composer-ui/

@@ -493,7 +493,9 @@ class SelfAnalystAgentSessionStateTest {
             try (SelfAnalystAgent first = new SelfAnalystAgent(config)) {
                 for (int turn = 1; turn <= 4; turn++) {
                     String id = Integer.toHexString(turn).repeat(12);
-                    String text = "turn-" + turn;
+                    String text = turn <= 2
+                            ? "turn-" + turn + " Details of the earlier discussion.".repeat(24)
+                            : "turn-" + turn;
                     String marker = "ctx-" + turn;
                     assertEquals("chat-" + turn, first.chat(SESSION_E, id,
                             () -> new SelfAnalystAgent.PersistedDesktopTurn(
@@ -520,7 +522,7 @@ class SelfAnalystAgentSessionStateTest {
             assertEquals(4, compacted.getContext().size());
             List<String> persistedText = compacted.getContext().stream()
                     .map(Msg::getTextContent).toList();
-            assertFalse(persistedText.contains("turn-1"));
+            assertFalse(persistedText.stream().anyMatch(text -> text.startsWith("turn-1")));
             assertTrue(persistedText.contains("turn-3"));
             assertTrue(persistedText.contains("turn-4"));
             String stateJson = Files.readString(stateRoot.resolve("desktop")

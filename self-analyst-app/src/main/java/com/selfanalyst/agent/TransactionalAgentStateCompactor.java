@@ -32,6 +32,10 @@ final class TransactionalAgentStateCompactor {
     private static final Logger log = LoggerFactory.getLogger(TransactionalAgentStateCompactor.class);
     private static final String SIMPLE_SUMMARY_PREFIX =
             "Here is a summary of the conversation to date:\n\n";
+    private static final String HARNESS_SUMMARY_PREFIX =
+            "You are continuing a conversation that has been summarized.\n\n";
+    private static final String HARNESS_SUMMARY_OPEN = "\n\n<summary>\n";
+    private static final String HARNESS_SUMMARY_CLOSE = "\n</summary>";
     private static final int MAX_SUMMARY_CHARS = 16_000;
 
     private final ReActAgent agent;
@@ -146,8 +150,15 @@ final class TransactionalAgentStateCompactor {
                 || text.contains("(Summary unavailable)")) {
             return null;
         }
-        String summary = text.startsWith(SIMPLE_SUMMARY_PREFIX)
-                ? text.substring(SIMPLE_SUMMARY_PREFIX.length()) : text;
+        String summary = text;
+        if (text.startsWith(SIMPLE_SUMMARY_PREFIX)) {
+            summary = text.substring(SIMPLE_SUMMARY_PREFIX.length());
+        } else if (text.startsWith(HARNESS_SUMMARY_PREFIX)) {
+            int start = text.indexOf(HARNESS_SUMMARY_OPEN, HARNESS_SUMMARY_PREFIX.length());
+            if (start < 0 || !text.endsWith(HARNESS_SUMMARY_CLOSE)) return null;
+            summary = text.substring(start + HARNESS_SUMMARY_OPEN.length(),
+                    text.length() - HARNESS_SUMMARY_CLOSE.length());
+        }
         summary = summary.strip();
         if (summary.isEmpty()) return null;
         return summary.length() <= MAX_SUMMARY_CHARS

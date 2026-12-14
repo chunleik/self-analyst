@@ -232,6 +232,32 @@ class TransactionalAgentStateCompactorTest {
     }
 
     @Test
+    void preservesOriginalStateWhenSummaryDoesNotReduceContext(@TempDir Path tempDir) {
+        AtomicInteger calls = new AtomicInteger();
+        Model summarizer = respondingModel("Excessively long summary. ".repeat(500), calls);
+        var store = new JsonFileAgentStateStore(tempDir.resolve("state"));
+        var agent = ReActAgent.builder().name("test").model(summarizer).stateStore(store).build();
+        List<Msg> original = sixMessages();
+        try {
+            saveContext(agent, original);
+            var compactor = new TransactionalAgentStateCompactor(
+                    agent, tempDir.resolve("workspace"), summarizer, config());
+
+            assertFalse(compactor.compactIfNeeded(USER_ID, SESSION_ID).block());
+
+            AgentState persisted = store.get(USER_ID, SESSION_ID, "agent_state",
+                    AgentState.class).orElseThrow();
+            assertEquals("", persisted.getSummary());
+            assertEquals(original.stream().map(Msg::getTextContent).toList(),
+                    persisted.getContext().stream().map(Msg::getTextContent).toList());
+            assertEquals(1, calls.get());
+        } finally {
+            agent.close();
+            store.close();
+        }
+    }
+
+    @Test
     void skipsCompactionWhileAToolCallHasNoResult(@TempDir Path tempDir) throws Exception {
         AtomicInteger calls = new AtomicInteger();
         Model summarizer = respondingModel("must not be used", calls);
@@ -313,8 +339,9 @@ class TransactionalAgentStateCompactorTest {
     private static List<Msg> sixMessages() {
         List<Msg> messages = new ArrayList<>();
         for (int turn = 1; turn <= 3; turn++) {
-            messages.add(message(MsgRole.USER, "question-" + turn));
-            messages.add(message(MsgRole.ASSISTANT, "answer-" + turn));
+            String earlierDetail = turn < 3 ? " Details of the earlier discussion.".repeat(24) : "";
+            messages.add(message(MsgRole.USER, "question-" + turn + earlierDetail));
+            messages.add(message(MsgRole.ASSISTANT, "answer-" + turn + earlierDetail));
         }
         return List.copyOf(messages);
     }

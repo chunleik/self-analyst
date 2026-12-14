@@ -5,7 +5,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.selfanalyst.mcp.McpMailManagement;
-import io.javalin.Javalin;
+import io.javalin.config.RoutesConfig;
 import io.javalin.http.Context;
 
 import java.io.IOException;
@@ -29,7 +29,7 @@ public final class DesktopMcpManagementController {
         this.manager = manager;
     }
 
-    public void register(Javalin app) {
+    public void register(RoutesConfig app) {
         String base = "/desktop/mcp-management";
         app.get(base, ctx -> run(ctx, () -> ctx.json(manager.status(ctx.req().getLocalPort()))));
         app.put(base, ctx -> run(ctx, () -> {

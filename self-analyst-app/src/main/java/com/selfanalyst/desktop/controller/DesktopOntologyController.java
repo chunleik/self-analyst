@@ -3,7 +3,7 @@ package com.selfanalyst.desktop.controller;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.selfanalyst.ontology.OntologyService;
-import io.javalin.Javalin;
+import io.javalin.config.RoutesConfig;
 import io.javalin.http.Context;
 import java.util.*;
 import java.util.function.Supplier;
@@ -13,7 +13,7 @@ public final class DesktopOntologyController {
     private final OntologyService service;
     public DesktopOntologyController(OntologyService service) { this.service = service; }
 
-    public void register(Javalin app) {
+    public void register(RoutesConfig app) {
         String base = "/desktop/ontology";
         app.get(base + "/status", ctx -> respond(ctx, () -> service.status()));
         app.get(base + "/entities", ctx -> respond(ctx, () -> service.search(ctx.queryParam("q"), ctx.queryParam("type"),

@@ -6,7 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.selfanalyst.integrations.IntegrationStore;
 import com.selfanalyst.mcp.McpManager;
-import io.javalin.Javalin;
+import io.javalin.config.RoutesConfig;
 import io.javalin.http.Context;
 import java.io.IOException;
 import java.util.*;
@@ -24,7 +24,7 @@ public final class DesktopIntegrationController {
     public DesktopIntegrationController(McpManager manager, Supplier<String> modelTarget) {
         this.manager = manager; this.modelTarget = modelTarget;
     }
-    public void register(Javalin app) {
+    public void register(RoutesConfig app) {
         String base = "/desktop/integrations";
         app.get(base, ctx -> run(ctx, () -> snapshot(ctx)));
         app.put(base, ctx -> run(ctx, () -> {

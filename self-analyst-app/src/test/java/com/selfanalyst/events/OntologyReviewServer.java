@@ -31,15 +31,17 @@ public final class OntologyReviewServer {
         ontology.saveEntity(null, "topic", "Java", "开发语言与运行环境", List.of());
         ontology.saveEntity(null, "topic", "本体", "实体、关系与来源证据", List.of("知识界面"));
         EventServer server = new EventServer(root.resolve("events"), 0, "ontology-review");
-        new DesktopOntologyController(ontology).register(server.app());
-        server.app().get("/review", ctx -> { ctx.cookie("self_analyst_session", "ontology-review"); ctx.redirect("/desktop-ui/index.html"); });
-        server.app().get("/desktop-ui/init.js", ctx -> ctx.contentType("application/javascript").result(initializationFunctions() + """
-                cacheDom(); state.lang='zh'; state.dateLocale='zh-CN';
-                loadI18n('zh').then(function(){ applyI18n(document); document.getElementById('error-overlay').classList.add('hidden');
-                setupEvents(); switchTab('knowledge'); });
-                """));
-        server.app().get("/desktop-ui/locales/{file}", ctx -> serve(ctx, "locales/" + ctx.pathParam("file")));
-        server.app().get("/desktop-ui/{file}", ctx -> serve(ctx, ctx.pathParam("file")));
+        server.configureRoutes(new DesktopOntologyController(ontology)::register);
+        server.configureRoutes(routes -> {
+            routes.get("/review", ctx -> { ctx.cookie("self_analyst_session", "ontology-review"); ctx.redirect("/desktop-ui/index.html"); });
+            routes.get("/desktop-ui/init.js", ctx -> ctx.contentType("application/javascript").result(initializationFunctions() + """
+                    cacheDom(); state.lang='zh'; state.dateLocale='zh-CN';
+                    loadI18n('zh').then(function(){ applyI18n(document); document.getElementById('error-overlay').classList.add('hidden');
+                    setupEvents(); switchTab('knowledge'); });
+                    """));
+            routes.get("/desktop-ui/locales/{file}", ctx -> serve(ctx, "locales/" + ctx.pathParam("file")));
+            routes.get("/desktop-ui/{file}", ctx -> serve(ctx, ctx.pathParam("file")));
+        });
         Runtime.getRuntime().addShutdownHook(new Thread(() -> { server.stop(); ontology.close(); wiki.close(); }));
         server.start(); System.out.println("ONTOLOGY_REVIEW_URL=http://localhost:" + server.port() + "/review");
         new java.util.concurrent.CountDownLatch(1).await();

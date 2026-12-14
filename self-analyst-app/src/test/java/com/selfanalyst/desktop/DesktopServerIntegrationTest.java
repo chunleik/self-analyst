@@ -77,11 +77,10 @@ class DesktopServerIntegrationTest {
         Config config = Config.testDefaults(tempDir);
         database = new Database(tempDir.resolve("events"));
         EventStore eventStore = new EventStore(database, PulseTimeConfig.DEFAULT);
-        javalin = Javalin.create();
-        desktop = new DesktopServer(javalin, config, null, eventStore, null, null, null,
+        desktop = new DesktopServer(config, null, eventStore, null, null, null,
                 true, null, null, null, null,
                 new UserConfigStore(tempDir.resolve("config")));
-        desktop.start();
+        javalin = Javalin.create(configure -> desktop.registerRoutes(configure.routes));
         javalin.start(0);
         baseUrl = "http://127.0.0.1:" + javalin.port();
     }

@@ -3,7 +3,7 @@ package com.selfanalyst.desktop.controller;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.selfanalyst.desktop.store.ChatSessionStore;
 import com.selfanalyst.wiki.WikiRepairService;
-import io.javalin.Javalin;
+import io.javalin.config.RoutesConfig;
 import io.javalin.http.Context;
 
 import java.util.ArrayList;
@@ -25,7 +25,7 @@ public final class DesktopSummaryRepairController {
         this.sessions = sessions;
     }
 
-    public void register(Javalin app) {
+    public void register(RoutesConfig app) {
         app.post("/desktop/summary-repairs", this::create);
         app.get("/desktop/summary-repairs/session/{sessionId}", this::bySession);
         app.get("/desktop/summary-repairs/{id}", this::read);

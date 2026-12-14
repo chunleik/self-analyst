@@ -18,7 +18,7 @@ import com.selfanalyst.desktop.store.UserConfigStore;
 import com.selfanalyst.file.FileWatchStore;
 import com.selfanalyst.memory.LongTermMemoryService;
 import com.selfanalyst.memory.MemoryStore;
-import io.javalin.Javalin;
+import io.javalin.config.RoutesConfig;
 import io.javalin.http.ContentType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,28 +28,12 @@ import java.util.function.Supplier;
 
 /**
  * Desktop dashboard API server.
- * <p>
- * Registers {@code /desktop/*} routes on the <b>existing</b> Javalin instance
- * shared with {@code EventServer} — no separate port is opened.
- * <p>
- * Typical wiring:
- * <pre>{@code
- *   EventServer eventServer = new EventServer(dataDir, port);
- *   Javalin app = eventServer.app(); // need a getter on EventServer
- *   SelfAnalystAgent agent = new SelfAnalystAgent(config);
- *   DesktopServer desktop = new DesktopServer(app, config, agent,
- *           eventServer.eventStore(),
- *           agent.memory(),
- *           watcherManager, contentWatcher);
- *   desktop.start(); // registers routes, no listen()
- *   eventServer.start();
- * }</pre>
+ * Registers desktop APIs on the shared event server before it starts.
  */
 public class DesktopServer {
 
     private static final Logger log = LoggerFactory.getLogger(DesktopServer.class);
 
-    private final Javalin app;
     private final DesktopAgentController agentCtrl;
     private final DesktopSummaryRepairController repairCtrl;
     private final DesktopConfigController configCtrl;
@@ -75,7 +59,6 @@ public class DesktopServer {
     /**
      * Create and register all desktop API routes.
      *
-     * @param app            existing Javalin instance (shared with EventServer)
      * @param config         application configuration
      * @param agent          LLM agent (nullable – chat/summary enhancement disabled when null)
      * @param eventStore     AW event store for querying activity data
@@ -83,19 +66,17 @@ public class DesktopServer {
      * @param watcherManager optional – for collector status reporting
      * @param contentWatcher optional – for collector status reporting
      */
-    public DesktopServer(Javalin app,
-                         Config config,
+    public DesktopServer(Config config,
                          SelfAnalystAgent agent,
                          EventStore eventStore,
                          MemoryStore memoryStore,
                          WatcherManager watcherManager,
                          ContentWatcher contentWatcher) {
-        this(app, config, agent, eventStore, memoryStore,
+        this(config, agent, eventStore, memoryStore,
                 watcherManager, contentWatcher, true, null);
     }
 
-    public DesktopServer(Javalin app,
-                         Config config,
+    public DesktopServer(Config config,
                          SelfAnalystAgent agent,
                          EventStore eventStore,
                          MemoryStore memoryStore,
@@ -103,13 +84,12 @@ public class DesktopServer {
                          ContentWatcher contentWatcher,
                          boolean contentPersistenceReady,
                          String contentMigrationError) {
-        this(app, config, agent, eventStore, memoryStore, watcherManager, contentWatcher,
+        this(config, agent, eventStore, memoryStore, watcherManager, contentWatcher,
                 contentPersistenceReady, contentMigrationError,
                 null, null, null);
     }
 
-    public DesktopServer(Javalin app,
-                         Config config,
+    public DesktopServer(Config config,
                          SelfAnalystAgent agent,
                          EventStore eventStore,
                          MemoryStore memoryStore,
@@ -120,14 +100,13 @@ public class DesktopServer {
                          FileWatchStore fileWatchStore,
                          Supplier<DesktopFileController.CollectorState> fileStateSupplier,
                          DesktopFileController.SettingsApplier fileSettingsApplier) {
-        this(app, config, agent, eventStore, memoryStore, watcherManager, contentWatcher,
+        this(config, agent, eventStore, memoryStore, watcherManager, contentWatcher,
                 contentPersistenceReady, contentMigrationError, fileWatchStore,
                 fileStateSupplier, fileSettingsApplier,
                 new UserConfigStore(Config.resolveConfigDir()), null);
     }
 
-    public DesktopServer(Javalin app,
-                         Config config,
+    public DesktopServer(Config config,
                          SelfAnalystAgent agent,
                          EventStore eventStore,
                          MemoryStore memoryStore,
@@ -139,13 +118,12 @@ public class DesktopServer {
                          Supplier<DesktopFileController.CollectorState> fileStateSupplier,
                          DesktopFileController.SettingsApplier fileSettingsApplier,
                          UserConfigStore userConfigStore) {
-        this(app, config, agent, eventStore, memoryStore, watcherManager, contentWatcher,
+        this(config, agent, eventStore, memoryStore, watcherManager, contentWatcher,
                 contentPersistenceReady, contentMigrationError, fileWatchStore,
                 fileStateSupplier, fileSettingsApplier, userConfigStore, null);
     }
 
-    public DesktopServer(Javalin app,
-                         Config config,
+    public DesktopServer(Config config,
                          SelfAnalystAgent agent,
                          EventStore eventStore,
                          MemoryStore memoryStore,
@@ -158,25 +136,25 @@ public class DesktopServer {
                          DesktopFileController.SettingsApplier fileSettingsApplier,
                          UserConfigStore userConfigStore,
                          com.selfanalyst.wiki.WikiStore wikiStore) {
-        this(app, config, agent, eventStore, memoryStore, watcherManager, contentWatcher,
+        this(config, agent, eventStore, memoryStore, watcherManager, contentWatcher,
                 contentPersistenceReady, contentMigrationError, fileWatchStore, fileStateSupplier,
                 fileSettingsApplier, userConfigStore, wikiStore, null);
     }
 
-    public DesktopServer(Javalin app, Config config, SelfAnalystAgent agent, EventStore eventStore,
+    public DesktopServer(Config config, SelfAnalystAgent agent, EventStore eventStore,
                          MemoryStore memoryStore, WatcherManager watcherManager, ContentWatcher contentWatcher,
                          boolean contentPersistenceReady, String contentMigrationError,
                          FileWatchStore fileWatchStore, Supplier<DesktopFileController.CollectorState> fileStateSupplier,
                          DesktopFileController.SettingsApplier fileSettingsApplier, UserConfigStore userConfigStore,
                          com.selfanalyst.wiki.WikiStore wikiStore,
                          com.selfanalyst.wiki.WikiGenerationStore generationStore) {
-        this(app, config, agent, eventStore, memoryStore, watcherManager, contentWatcher,
+        this(config, agent, eventStore, memoryStore, watcherManager, contentWatcher,
                 contentPersistenceReady, contentMigrationError, fileWatchStore, fileStateSupplier,
                 fileSettingsApplier, userConfigStore, wikiStore, generationStore,
                 new com.selfanalyst.config.PrivacyRuntime(config));
     }
 
-    public DesktopServer(Javalin app, Config config, SelfAnalystAgent agent, EventStore eventStore,
+    public DesktopServer(Config config, SelfAnalystAgent agent, EventStore eventStore,
                          MemoryStore memoryStore, WatcherManager watcherManager, ContentWatcher contentWatcher,
                          boolean contentPersistenceReady, String contentMigrationError,
                          FileWatchStore fileWatchStore, Supplier<DesktopFileController.CollectorState> fileStateSupplier,
@@ -184,7 +162,6 @@ public class DesktopServer {
                          com.selfanalyst.wiki.WikiStore wikiStore,
                          com.selfanalyst.wiki.WikiGenerationStore generationStore,
                          com.selfanalyst.config.PrivacyRuntime privacyRuntime) {
-        this.app = app;
         userConfigStore.application(config).attachPrivacy(next -> privacyRuntime.apply(
                 next.collectionExcludeApps(), next.wikiExcludeApps(), next.wikiExcludeSites()));
         var privacy = privacyRuntime.modelPolicy();
@@ -327,7 +304,7 @@ public class DesktopServer {
      * Register all routes on the shared Javalin instance.
      * Call this <b>before</b> {@code EventServer.start()}.
      */
-    public void start() {
+    public void registerRoutes(RoutesConfig app) {
         integrationCtrl.register(app);
         new com.selfanalyst.desktop.controller.DesktopMcpManagementController(mcpMailManagement).register(app);
         var localMcp = new com.selfanalyst.mcp.LocalMcpHttpEndpoint(mcpMailManagement);

@@ -67,10 +67,12 @@ class McpServerEndpointTest {
                 return result;
             }
         });
-        app = Javalin.create(c -> c.showJavalinBanner = false);
-        app.get(LocalMcpHttpEndpoint.PATH, endpoint::handle);
-        app.post(LocalMcpHttpEndpoint.PATH, endpoint::handle);
-        app.delete(LocalMcpHttpEndpoint.PATH, endpoint::handle);
+        app = Javalin.create(config -> {
+            config.startup.showJavalinBanner = false;
+            config.routes.get(LocalMcpHttpEndpoint.PATH, endpoint::handle);
+            config.routes.post(LocalMcpHttpEndpoint.PATH, endpoint::handle);
+            config.routes.delete(LocalMcpHttpEndpoint.PATH, endpoint::handle);
+        });
         app.start("127.0.0.1", 0);
         client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     }

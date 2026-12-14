@@ -39,12 +39,12 @@ class DesktopSummaryRepairHttpTest {
             wiki.upsert(new WikiEntry("hour", WikiLevel.HOUR, start, start.plusSeconds(3600), "UTC", WikiStatus.FAILED,
                     null, null, List.of(), new WikiEntry.WikiMetrics(120, 20, 1, List.of(), Map.of()),
                     List.of(), "fake", "v1", 2, null, "WIKI_EVIDENCE_UNSUPPORTED_CLAIM:summary", start, start, null));
-            Javalin app = Javalin.create();
-            DesktopServer desktop = new DesktopServer(app, config, null,
+            DesktopServer desktop = new DesktopServer(config, null,
                     new EventStore(database, PulseTimeConfig.DEFAULT), null, null, null,
                     true, null, null, null, null, new UserConfigStore(temp.resolve("config")), wiki);
+            Javalin app = Javalin.create(configure -> desktop.registerRoutes(configure.routes));
             try {
-                desktop.start(); app.start(0); base = "http://127.0.0.1:" + app.port();
+                app.start(0); base = "http://127.0.0.1:" + app.port();
                 JsonNode session = request("POST", "/desktop/chat/sessions", Map.of("source", "summary_repair"), 201);
                 String sessionId = session.path("id").asText();
                 JsonNode opened = request("POST", "/desktop/summary-repairs", Map.of("sessionId", sessionId, "targetId", "hour", "expectedTargetRevision", 0), 200);

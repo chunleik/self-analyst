@@ -36,7 +36,7 @@ class DesktopMailActivationControllerTest {
         try (AutoCloseable cleanup = server::stop; var store = new IntegrationStore(root); var credentials = new TestSecureCredentialStore();
              var sessions = new ChatSessionStore(root.resolve("memory")); var manager = manager(root, store, credentials, sessions)) {
             store.save(0, initial());
-            new DesktopIntegrationController(manager, () -> MODEL).register(server.app()); server.start(0);
+            server.configureRoutes(new DesktopIntegrationController(manager, () -> MODEL)::register); server.start(0);
             assertEquals(401, request(server, "/mail/activate", REQUEST, null).statusCode());
             for (String invalid : List.of(
                     REQUEST.replace(",\"disclosureVersion\":1", ""), REQUEST.replace("\"disclosureVersion\":1", "\"disclosureVersion\":0"),
@@ -69,7 +69,7 @@ class DesktopMailActivationControllerTest {
         var server = new EventServer(root.resolve("events"), 0, TOKEN); var target = new AtomicReference<>(MODEL);
         try (AutoCloseable cleanup = server::stop; var store = new IntegrationStore(root); var credentials = new TestSecureCredentialStore();
              var sessions = new ChatSessionStore(root.resolve("memory")); var manager = manager(root, store, credentials, sessions)) {
-            store.save(0, initial()); new DesktopIntegrationController(manager, target::get).register(server.app()); server.start(0);
+            store.save(0, initial()); server.configureRoutes(new DesktopIntegrationController(manager, target::get)::register); server.start(0);
             target.set(null);
             var missing = request(server, "/mail/activate", REQUEST, TOKEN);
             assertEquals(400, missing.statusCode()); assertTrue(missing.body().contains("model_target_unavailable")); assertEquals(0, credentials.writes);
@@ -93,7 +93,7 @@ class DesktopMailActivationControllerTest {
         var server = new EventServer(root.resolve("events"), 0, TOKEN);
         try (AutoCloseable cleanup = server::stop; var store = new IntegrationStore(root); var credentials = new TestSecureCredentialStore();
              var sessions = new ChatSessionStore(root.resolve("memory")); var manager = manager(root, store, credentials, sessions)) {
-            store.save(0, initial()); new DesktopIntegrationController(manager, () -> MODEL).register(server.app()); server.start(0);
+            store.save(0, initial()); server.configureRoutes(new DesktopIntegrationController(manager, () -> MODEL)::register); server.start(0);
             credentials.writeFailure = "persistent_credentials_unavailable";
             var unavailable = request(server, "/mail/activate", REQUEST, TOKEN);
             assertEquals(400, unavailable.statusCode()); assertTrue(unavailable.body().contains("persistent_credentials_unavailable"));
@@ -109,7 +109,7 @@ class DesktopMailActivationControllerTest {
         var server = new EventServer(root.resolve("events"), 0, null);
         try (AutoCloseable cleanup = server::stop; var store = new IntegrationStore(root); var credentials = new TestSecureCredentialStore();
              var sessions = new ChatSessionStore(root.resolve("memory")); var manager = manager(root, store, credentials, sessions)) {
-            store.save(0, initial()); new DesktopIntegrationController(manager, () -> MODEL).register(server.app()); server.start(0);
+            store.save(0, initial()); server.configureRoutes(new DesktopIntegrationController(manager, () -> MODEL)::register); server.start(0);
             assertEquals(403, request(server, "/mail/activate", REQUEST, null).statusCode()); assertEquals(0, credentials.writes);
         }
     }
@@ -131,12 +131,12 @@ class DesktopMailActivationControllerTest {
                     throw new java.io.IOException("synthetic_write_interrupted");
                 }
             };
-            server.app().before("/desktop/integrations", ctx -> {
-                if (ctx.method() == io.javalin.http.HandlerType.GET) {
+            server.configureRoutes(routes -> routes.before("/desktop/integrations", ctx -> {
+                if (io.javalin.http.HandlerType.GET.equals(ctx.method())) {
                     getThread.set(Thread.currentThread()); getStarted.countDown();
                 }
-            });
-            new DesktopIntegrationController(manager, () -> MODEL).register(server.app()); server.start(0);
+            }));
+            server.configureRoutes(new DesktopIntegrationController(manager, () -> MODEL)::register); server.start(0);
             var client = HttpClient.newHttpClient();
             String endpoint = "http://127.0.0.1:" + server.port() + "/desktop/integrations";
             try {

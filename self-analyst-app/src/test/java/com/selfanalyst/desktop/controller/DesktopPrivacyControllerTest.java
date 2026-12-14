@@ -111,9 +111,10 @@ class DesktopPrivacyControllerTest {
 
     @Test void httpGetPutAndInvalidPayloadUseStructuredResponses() throws Exception {
         try (var fixture = new Fixture(temp)) {
-            var app = Javalin.create();
-            app.get("/desktop/privacy", fixture.controller::getPrivacy);
-            app.put("/desktop/privacy", fixture.controller::putPrivacy);
+            var app = Javalin.create(config -> {
+                config.routes.get("/desktop/privacy", fixture.controller::getPrivacy);
+                config.routes.put("/desktop/privacy", fixture.controller::putPrivacy);
+            });
             app.start(0);
             try (var client = HttpClient.newHttpClient()) {
                 var uri = URI.create("http://127.0.0.1:" + app.port() + "/desktop/privacy");

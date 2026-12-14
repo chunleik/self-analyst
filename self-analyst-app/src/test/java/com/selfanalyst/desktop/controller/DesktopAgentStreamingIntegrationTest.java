@@ -74,8 +74,7 @@ class DesktopAgentStreamingIntegrationTest {
         try (SelfAnalystAgent agent = new SelfAnalystAgent(config)) {
             DesktopAgentController controller = new DesktopAgentController(
                     null, null, agent, null, config, store);
-            app = Javalin.create();
-            app.post("/desktop/chat/stream", controller::chatStream);
+            app = Javalin.create(configure -> configure.routes.post("/desktop/chat/stream", controller::chatStream));
             app.start("127.0.0.1", 0);
 
             String requestJson = """

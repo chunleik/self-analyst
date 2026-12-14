@@ -282,8 +282,7 @@ class LlmHotReloadIntegrationTest {
             var controller = new com.selfanalyst.desktop.controller.DesktopAgentController(facts,
                     new com.selfanalyst.desktop.service.BehaviorAdviceService(), f.agent, null, config, null,
                     new com.selfanalyst.desktop.service.SummarySnapshotStore(dir), null);
-            var app = io.javalin.Javalin.create();
-            app.get("/desktop/summary", controller::getSummary);
+            var app = io.javalin.Javalin.create(cfg -> cfg.routes.get("/desktop/summary", controller::getSummary));
             app.start(0);
             try {
                 var client = java.net.http.HttpClient.newHttpClient();

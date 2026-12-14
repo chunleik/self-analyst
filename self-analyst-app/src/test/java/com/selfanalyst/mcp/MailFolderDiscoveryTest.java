@@ -194,10 +194,13 @@ class MailFolderDiscoveryTest {
     }
     @Test void managementHttpIsAuthenticatedStrictNoStoreAndReturnsOnlyDirectoryMetadata() throws Exception {
         try (var f = new Fixture(null)) {
-            var server = Javalin.create();
-            server.before(ctx -> ctx.attribute("selfanalyst.managedDesktop", "synthetic-token".equals(ctx.header("X-SelfAnalyst-Token"))));
+            var server = Javalin.create(cfg -> {
+                cfg.routes.before(ctx -> ctx.attribute("selfanalyst.managedDesktop",
+                        "synthetic-token".equals(ctx.header("X-SelfAnalyst-Token"))));
+                new DesktopIntegrationController(f.manager, () -> "https://model.example/v1").register(cfg.routes);
+            });
             try (AutoCloseable stop = server::stop) {
-                new DesktopIntegrationController(f.manager, () -> "https://model.example/v1").register(server); server.start("127.0.0.1", 0);
+                server.start("127.0.0.1", 0);
                 String body = "{\"id\":\"mail\",\"expectedRevision\":1,\"requestId\":\""+REQUEST+"\",\"secret\":\"temporary-private\"}";
                 assertEquals(403, request(server,"/mail/folders",body,null).statusCode());
                 for (String invalid : List.of(body+" {}",body.replace("\"id\":\"mail\"","\"id\":\"mail\",\"id\":\"other\""),

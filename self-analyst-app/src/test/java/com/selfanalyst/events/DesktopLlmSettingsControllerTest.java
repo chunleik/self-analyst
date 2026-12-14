@@ -21,9 +21,9 @@ class DesktopLlmSettingsControllerTest {
         var server = new EventServer(dir.resolve("events"), port, "test-desktop-token");
         var store = new UserConfigStore(dir.resolve("config"));
         store.saveRaw("# keep\n[llm]\nmodel='old'\napi-key='private-test-key'\n");
-        var desktop = new DesktopServer(server.app(), Config.testDefaults(dir), null, server.eventStore(), null,
+        var desktop = new DesktopServer(Config.testDefaults(dir), null, server.eventStore(), null,
                 null, null, true, null, null, null, null, store);
-        desktop.start(); server.start();
+        server.configureRoutes(desktop::registerRoutes); server.start();
         String base = "http://127.0.0.1:" + port;
         try (var client = HttpClient.newHttpClient()) {
             for (String path : List.of("/desktop/llm-settings", "/desktop/llm-settings/presets", "/desktop/llm-settings/test", "/desktop/llm-settings/discover-models",

@@ -88,8 +88,8 @@ class McpMailManagementTest {
              var client = HttpClient.newHttpClient();
              AutoCloseable cleanup = server::stop) {
             var endpoint = new LocalMcpHttpEndpoint(manager);
-            new DesktopMcpManagementController(manager).register(server.app());
-            server.app().post(LocalMcpHttpEndpoint.PATH, endpoint::handle);
+            server.configureRoutes(new DesktopMcpManagementController(manager)::register);
+            server.configureRoutes(routes -> routes.post(LocalMcpHttpEndpoint.PATH, endpoint::handle));
             server.start(0);
             var created = request(client, server.port(), "POST", "/desktop/mcp-management/token", null, DESKTOP,
                     "{\"revision\":0}");
@@ -110,7 +110,7 @@ class McpMailManagementTest {
         try (var manager = new McpMailManagement(root, config::get, new TestVault(), () -> true);
              var client = HttpClient.newHttpClient();
              AutoCloseable cleanup = legacy::stop) {
-            new DesktopMcpManagementController(manager).register(legacy.app());
+            legacy.configureRoutes(new DesktopMcpManagementController(manager)::register);
             legacy.start(0);
             assertEquals(403, request(client, legacy.port(), "GET", "/desktop/mcp-management", null, null, "")
                     .statusCode());

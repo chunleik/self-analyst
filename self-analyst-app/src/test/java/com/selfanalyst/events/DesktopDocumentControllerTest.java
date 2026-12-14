@@ -23,7 +23,10 @@ class DesktopDocumentControllerTest {
             var artifact = service.generate(session.id, turn, "markdown", "中文报告", "{\"schemaVersion\":1,\"blocks\":[{\"type\":\"paragraph\",\"text\":\"内容\"}]}", null, () -> false);
             var controller = new DesktopDocumentController(service);
             String route = "/desktop/chat/sessions/{id}/documents/{artifact}";
-            server.app().get(route, controller::detail); server.app().get(route + "/content", controller::content);
+            server.configureRoutes(routes -> {
+                routes.get(route, controller::detail);
+                routes.get(route + "/content", controller::content);
+            });
             server.start(0);
             String url = "http://127.0.0.1:" + server.port() + "/desktop/chat/sessions/" + session.id + "/documents/" + artifact.id();
             var client = HttpClient.newHttpClient();
@@ -56,7 +59,8 @@ class DesktopDocumentControllerTest {
         var server = new EventServer(temp.resolve("events"), 0, null);
         try (AutoCloseable serverCleanup = server::stop; var chats = new ChatSessionStore(temp.resolve("memory"))) {
             var controller = new DesktopDocumentController(new DocumentService(temp.resolve("memory"), chats));
-            server.app().get("/desktop/chat/sessions/{id}/documents", controller::list); server.start(0);
+            server.configureRoutes(routes -> routes.get("/desktop/chat/sessions/{id}/documents", controller::list));
+            server.start(0);
             var response = HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port()
                     + "/desktop/chat/sessions/" + "a".repeat(32) + "/documents")).build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(503, response.statusCode());

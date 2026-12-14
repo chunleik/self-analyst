@@ -80,7 +80,7 @@ public class ChatImageHttpTest {
         final ChatSessionStore store;
         final SelfAnalystAgent agent;
         final DesktopChatSessionController sessions;
-        final Javalin app = Javalin.create();
+        final Javalin app;
         final HttpServer model;
         final List<String> requests = new CopyOnWriteArrayList<>();
         final AtomicBoolean rejectImages = new AtomicBoolean();
@@ -103,39 +103,41 @@ public class ChatImageHttpTest {
             var images = new DesktopChatImageController(store.images());
             sessions = new DesktopChatSessionController(store, new com.selfanalyst.desktop.service.ChatSummaryService(), null, config, null);
             var chat = new DesktopAgentController(null, null, agent, null, config, store);
-            app.post("/desktop/chat/sessions", sessions::createSession);
-            app.get("/desktop/chat/sessions", sessions::listSessions);
-            app.get("/desktop/chat/sessions/{id}", sessions::getSession);
-            app.put("/desktop/chat/sessions/{id}", sessions::updateSession);
-            app.delete("/desktop/chat/sessions/{id}", sessions::deleteSession);
-            app.put("/desktop/chat/active-session", sessions::setActiveSession);
-            app.post("/desktop/chat/sessions/{id}/messages", sessions::appendMessages);
-            app.put("/desktop/chat/sessions/{id}/messages/{msgId}", sessions::updateMessage);
-            app.post("/desktop/chat/sessions/{id}/images", images::upload);
-            app.get("/desktop/chat/sessions/{id}/images/{image}", images::content);
-            app.delete("/desktop/chat/sessions/{id}/images/{image}", images::delete);
-            app.post("/desktop/chat", chat::chat);
-            app.post("/desktop/chat/stream", chat::chatStream);
-            app.get("/desktop/status", ctx -> ctx.json(Map.of("language", "en", "dateLocale", "en-US", "llm", Map.of("configured", true))));
-            app.get("/desktop/summary", ctx -> ctx.json(Map.of()));
-            app.get("/desktop/tasks", ctx -> ctx.json(List.of()));
-            app.get("/desktop/chat/sessions/{id}/documents", ctx -> ctx.json(Map.of("artifacts", List.of())));
-            app.get("/sample.png", ctx -> ctx.contentType("image/png").result(sample()));
-            app.get("/desktop-ui/locales/{file}", ctx -> ctx.contentType("application/json")
-                    .result(Files.readString(Path.of("self-analyst-app/src/main/resources/desktop-ui/locales").resolve(ctx.pathParam("file")))));
-            app.get("/desktop-ui/{file}", ctx -> {
-                String file = ctx.pathParam("file");
-                if (!file.matches("[a-zA-Z0-9.-]+")) { ctx.status(404); return; }
-                Path path = Path.of("self-analyst-app/src/main/resources/desktop-ui").resolve(file);
-                if (!Files.exists(path)) { ctx.status(404); return; }
-                String value = Files.readString(path);
-                if (file.equals("index.html")) value = value.replace("</body>", """
-                        <div style="position:fixed;top:8px;right:12px;z-index:5000;display:flex;gap:8px">
-                        <button id="qa-image" onclick="fetch('/sample.png').then(r=>r.blob()).then(b=>addChatImages([new File([b],'sample.png',{type:'image/png'})]))">Load test image</button>
-                        <button onclick="activateDeepChatFallback(deepChatElement());renderChatTab()">Test fallback</button>
-                        </div></body>
-                        """);
-                ctx.contentType(file.endsWith(".js") ? "application/javascript" : file.endsWith(".css") ? "text/css" : "text/html").result(value);
+            app = Javalin.create(cfg -> {
+                cfg.routes.post("/desktop/chat/sessions", sessions::createSession);
+                cfg.routes.get("/desktop/chat/sessions", sessions::listSessions);
+                cfg.routes.get("/desktop/chat/sessions/{id}", sessions::getSession);
+                cfg.routes.put("/desktop/chat/sessions/{id}", sessions::updateSession);
+                cfg.routes.delete("/desktop/chat/sessions/{id}", sessions::deleteSession);
+                cfg.routes.put("/desktop/chat/active-session", sessions::setActiveSession);
+                cfg.routes.post("/desktop/chat/sessions/{id}/messages", sessions::appendMessages);
+                cfg.routes.put("/desktop/chat/sessions/{id}/messages/{msgId}", sessions::updateMessage);
+                cfg.routes.post("/desktop/chat/sessions/{id}/images", images::upload);
+                cfg.routes.get("/desktop/chat/sessions/{id}/images/{image}", images::content);
+                cfg.routes.delete("/desktop/chat/sessions/{id}/images/{image}", images::delete);
+                cfg.routes.post("/desktop/chat", chat::chat);
+                cfg.routes.post("/desktop/chat/stream", chat::chatStream);
+                cfg.routes.get("/desktop/status", ctx -> ctx.json(Map.of("language", "en", "dateLocale", "en-US", "llm", Map.of("configured", true))));
+                cfg.routes.get("/desktop/summary", ctx -> ctx.json(Map.of()));
+                cfg.routes.get("/desktop/tasks", ctx -> ctx.json(List.of()));
+                cfg.routes.get("/desktop/chat/sessions/{id}/documents", ctx -> ctx.json(Map.of("artifacts", List.of())));
+                cfg.routes.get("/sample.png", ctx -> ctx.contentType("image/png").result(sample()));
+                cfg.routes.get("/desktop-ui/locales/{file}", ctx -> ctx.contentType("application/json")
+                        .result(Files.readString(Path.of("self-analyst-app/src/main/resources/desktop-ui/locales").resolve(ctx.pathParam("file")))));
+                cfg.routes.get("/desktop-ui/{file}", ctx -> {
+                    String file = ctx.pathParam("file");
+                    if (!file.matches("[a-zA-Z0-9.-]+")) { ctx.status(404); return; }
+                    Path path = Path.of("self-analyst-app/src/main/resources/desktop-ui").resolve(file);
+                    if (!Files.exists(path)) { ctx.status(404); return; }
+                    String value = Files.readString(path);
+                    if (file.equals("index.html")) value = value.replace("</body>", """
+                            <div style="position:fixed;top:8px;right:12px;z-index:5000;display:flex;gap:8px">
+                            <button id="qa-image" onclick="fetch('/sample.png').then(r=>r.blob()).then(b=>addChatImages([new File([b],'sample.png',{type:'image/png'})]))">Load test image</button>
+                            <button onclick="activateDeepChatFallback(deepChatElement());renderChatTab()">Test fallback</button>
+                            </div></body>
+                            """);
+                    ctx.contentType(file.endsWith(".js") ? "application/javascript" : file.endsWith(".css") ? "text/css" : "text/html").result(value);
+                });
             });
             app.start("127.0.0.1", port);
         }

@@ -84,16 +84,16 @@ class DesktopConfigControllerTest {
         store.saveRaw("[llm]\nmodel='unchanged'\n");
         var ctrl = controller(dir, store);
         java.util.concurrent.atomic.AtomicInteger remoteCalls = new java.util.concurrent.atomic.AtomicInteger();
-        var remote = io.javalin.Javalin.create().get("/models", ctx -> {
+        var remote = io.javalin.Javalin.create(cfg -> cfg.routes.get("/models", ctx -> {
             remoteCalls.incrementAndGet();
             ctx.json(Map.of("data", List.of()));
         }).post("/embeddings", ctx -> {
             remoteCalls.incrementAndGet();
             ctx.json(Map.of("data", List.of()));
-        }).start("127.0.0.1", 0);
-        var api = io.javalin.Javalin.create()
+        })).start("127.0.0.1", 0);
+        var api = io.javalin.Javalin.create(cfg -> cfg.routes
                 .put("/config", ctrl::putConfig).put("/raw", ctrl::putRawConfig)
-                .post("/llm", ctrl::testLlm).post("/embedding", ctrl::testEmbedding)
+                .post("/llm", ctrl::testLlm).post("/embedding", ctrl::testEmbedding))
                 .start("127.0.0.1", 0);
         try {
             var client = java.net.http.HttpClient.newHttpClient();
@@ -129,17 +129,18 @@ class DesktopConfigControllerTest {
         DesktopConfigController controller = controller(dir, store);
         var authorization = new java.util.concurrent.atomic.AtomicReference<String>();
         var embeddingBody = new java.util.concurrent.atomic.AtomicReference<String>();
-        var app = io.javalin.Javalin.create();
-        app.post("/test-llm", controller::testLlm);
-        app.post("/test-embedding", controller::testEmbedding);
-        app.get("/v1/models", ctx -> {
-            authorization.set(ctx.header("Authorization"));
-            ctx.result("{}");
-        });
-        app.post("/v1/embeddings", ctx -> {
-            authorization.set(ctx.header("Authorization"));
-            embeddingBody.set(ctx.body());
-            ctx.result("{}");
+        var app = io.javalin.Javalin.create(config -> {
+            config.routes.post("/test-llm", controller::testLlm);
+            config.routes.post("/test-embedding", controller::testEmbedding);
+            config.routes.get("/v1/models", ctx -> {
+                authorization.set(ctx.header("Authorization"));
+                ctx.result("{}");
+            });
+            config.routes.post("/v1/embeddings", ctx -> {
+                authorization.set(ctx.header("Authorization"));
+                embeddingBody.set(ctx.body());
+                ctx.result("{}");
+            });
         });
         app.start("127.0.0.1", 0);
         try (var client = java.net.http.HttpClient.newHttpClient()) {

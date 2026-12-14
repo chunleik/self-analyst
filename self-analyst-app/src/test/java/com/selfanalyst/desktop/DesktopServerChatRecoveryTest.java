@@ -5,7 +5,6 @@ import com.selfanalyst.desktop.store.ChatSessionStore;
 import com.selfanalyst.desktop.store.UserConfigStore;
 import io.agentscope.core.state.AgentState;
 import io.agentscope.core.state.JsonFileAgentStateStore;
-import io.javalin.Javalin;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -32,8 +31,7 @@ class DesktopServerChatRecoveryTest {
         setup.beginDeletion(session.id);
         setup.close();
 
-        DesktopServer server = new DesktopServer(
-                Javalin.create(), config, null, null, null, null, null,
+        DesktopServer server = new DesktopServer(config, null, null, null, null, null,
                 true, null, null, null, null,
                 new UserConfigStore(tempDir.resolve("config")));
         try {

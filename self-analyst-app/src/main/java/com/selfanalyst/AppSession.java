@@ -121,7 +121,7 @@ public class AppSession implements AutoCloseable {
         try {
             this.usageMeter = new UsageMeter(config, config.memoryDir());
             if (config.eventsEmbedded()) {
-                startEmbeddedAW();
+                prepareEmbeddedAW();
             }
             if (!com.selfanalyst.config.LlmSettings.from(config).available()) {
                 log.warn("LLM 连接未配置，Agent 对话功能不可用。");
@@ -282,29 +282,32 @@ public class AppSession implements AutoCloseable {
                 }
             }
 
-            // Metadata-only workers do not depend on Agent or LLM availability.
-            applyFileWatchSettings(fileWatchEnabled, fileWatchRoots);
-
-            if (eventServer != null && eventServer.app() != null) {
+            if (eventServer != null) {
                 var memoryStore = agent != null ? agent.memory() : null;
-                desktopServer = new DesktopServer(eventServer.app(), config, agent,
+                desktopServer = new DesktopServer(config, agent,
                         eventServer.eventStore(), memoryStore,
                         watcherManager, contentWatcher,
                         contentPersistenceReady, contentMigrationError,
                         fileWatchStore, this::fileCollectorState, this::applyFileWatchSettings,
                         userConfigStore, wikiStore, wikiGenerationStore, privacyRuntime);
                 desktopServer.statusController().setRawStatusSupplier(eventServer::rawStatus);
-                desktopServer.start();
+                eventServer.configureRoutes(desktopServer::registerRoutes);
                 eventServer.registerWebUi();
-                log.info(desktopUiStartupLogMessage(config.eventsPort()));
+                eventServer.start();
+                log.info("嵌入式 AW 服务已启动 (端口 {})", eventServer.port());
+                startEmbeddedCollectors();
+                log.info(desktopUiStartupLogMessage(eventServer.port()));
             }
+
+            // Metadata-only workers do not depend on Agent or LLM availability.
+            applyFileWatchSettings(fileWatchEnabled, fileWatchRoots);
         } catch (RuntimeException | Error failure) {
             try { close(); } catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
         }
     }
 
-    private void startEmbeddedAW() {
+    private void prepareEmbeddedAW() {
         try {
             eventServer = new EventServer(
                     config.eventsDataDir(), config.eventsRawDir(), config.eventsPort(),
@@ -324,8 +327,6 @@ public class AppSession implements AutoCloseable {
                         contentMigrationError);
             }
             registerDesktopLifecycle();
-            eventServer.start(config.eventsPort());
-            log.info("嵌入式 AW 服务已启动 (端口 {})", config.eventsPort());
             watcherManager = new WatcherManager(
                     "http://localhost:" + config.eventsPort(), privacyRuntime.captureExcluded());
             if (config.collectWindow()) {
@@ -334,13 +335,10 @@ public class AppSession implements AutoCloseable {
             if (config.collectAfk()) {
                 watcherManager.addAfkWatcher();
             }
-            watcherManager.startAll();
             try {
                 if (config.collectTitle() && contentPersistenceReady) {
                     contentWatcher = new ContentWatcher("http://localhost:" + config.eventsPort(),
                             config.titlePollIntervalMs(), privacyRuntime.captureExcluded());
-                    contentWatcher.start();
-                    log.info("上下文标题识别已启动 (UIA)");
                 } else if (!contentPersistenceReady) {
                     log.warn("上下文标题识别因历史数据迁移失败而禁用");
                 } else {
@@ -357,6 +355,18 @@ public class AppSession implements AutoCloseable {
         }
     }
 
+    private void startEmbeddedCollectors() {
+        watcherManager.startAll();
+        if (contentWatcher != null) {
+            try {
+                contentWatcher.start();
+                log.info("上下文标题识别已启动 (UIA)");
+            } catch (Exception failure) {
+                log.warn("上下文标题识别未启动: {}", failure.getMessage());
+            }
+        }
+    }
+
     static String desktopUiStartupLogMessage(int port) {
         return "Desktop UI 已就绪: http://localhost:" + port + "/desktop-ui/";
     }
@@ -370,34 +380,36 @@ public class AppSession implements AutoCloseable {
         if (eventServer == null || token == null || token.isBlank()) {
             return;
         }
-        eventServer.app().get("/desktop/session", ctx -> {
-            if (!token.equals(ctx.queryParam("token"))) {
-                ctx.status(403).json(java.util.Map.of("error", "Invalid desktop session token"));
-                return;
-            }
-            ctx.header("Set-Cookie", desktopSessionCookie(token));
-            ctx.redirect("/desktop-ui/");
-        });
-        eventServer.app().get("/desktop/lifecycle/health", ctx -> {
-            if (!token.equals(ctx.header("X-SelfAnalyst-Token"))) {
-                ctx.status(403);
-                return;
-            }
-            ctx.status(204);
-        });
-        eventServer.app().post("/desktop/lifecycle/shutdown", ctx -> {
-            if (!token.equals(ctx.header("X-SelfAnalyst-Token"))) {
-                ctx.status(403);
-                return;
-            }
-            ctx.status(202).json(java.util.Map.of("accepted", true));
-            Thread.ofPlatform().name("desktop-shutdown-signal").start(() -> {
-                try {
-                    Thread.sleep(150);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
+        eventServer.configureRoutes(routes -> {
+            routes.get("/desktop/session", ctx -> {
+                if (!token.equals(ctx.queryParam("token"))) {
+                    ctx.status(403).json(java.util.Map.of("error", "Invalid desktop session token"));
+                    return;
                 }
-                shutdownSignal.run();
+                ctx.header("Set-Cookie", desktopSessionCookie(token));
+                ctx.redirect("/desktop-ui/");
+            });
+            routes.get("/desktop/lifecycle/health", ctx -> {
+                if (!token.equals(ctx.header("X-SelfAnalyst-Token"))) {
+                    ctx.status(403);
+                    return;
+                }
+                ctx.status(204);
+            });
+            routes.post("/desktop/lifecycle/shutdown", ctx -> {
+                if (!token.equals(ctx.header("X-SelfAnalyst-Token"))) {
+                    ctx.status(403);
+                    return;
+                }
+                ctx.status(202).json(java.util.Map.of("accepted", true));
+                Thread.ofPlatform().name("desktop-shutdown-signal").start(() -> {
+                    try {
+                        Thread.sleep(150);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                    shutdownSignal.run();
+                });
             });
         });
     }

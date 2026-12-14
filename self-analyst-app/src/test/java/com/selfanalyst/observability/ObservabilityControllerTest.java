@@ -23,10 +23,12 @@ class ObservabilityControllerTest {
     @Test
     void managedAuthenticationStrictJsonAndNoCredentialReadRoute() throws Exception {
         AtomicBoolean managed = new AtomicBoolean(false);
-        var app = Javalin.create(c -> c.showJavalinBanner = false);
         try (var service = new ObservabilityService(root)) {
-            app.before(ctx -> ctx.attribute("selfanalyst.managedDesktop", managed.get()));
-            new DesktopObservabilityController(service).register(app);
+            var app = Javalin.create(cfg -> {
+                cfg.startup.showJavalinBanner = false;
+                cfg.routes.before(ctx -> ctx.attribute("selfanalyst.managedDesktop", managed.get()));
+                new DesktopObservabilityController(service).register(cfg.routes);
+            });
             app.start("127.0.0.1", 0);
             try (var client = HttpClient.newHttpClient()) {
                 URI uri = URI.create("http://127.0.0.1:" + app.port() + "/desktop/observability");

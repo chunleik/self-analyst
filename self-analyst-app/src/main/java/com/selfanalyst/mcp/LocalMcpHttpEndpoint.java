@@ -67,7 +67,7 @@ public final class LocalMcpHttpEndpoint {
             ctx.status(503);
             return;
         }
-        if (ctx.method() != HandlerType.POST) {
+        if (!HandlerType.POST.equals(ctx.method())) {
             ctx.header("Allow", "POST").status(405);
             return;
         }

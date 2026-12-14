@@ -35,11 +35,11 @@ class DesktopOntologyHttpTest {
             var userConfig = new com.selfanalyst.desktop.store.UserConfigStore(dir.resolve("config"));
             // Legacy Neo4j keys in config.toml must be treated as ordinary unknown keys and not block startup.
             if (!corrupt) userConfig.saveRaw("[neo4j]\nenabled=true\nuri='invalid'\ntimeout-seconds='broken'\n");
-            var desktop = new com.selfanalyst.desktop.DesktopServer(server.app(), config, null, server.eventStore(),
+            var desktop = new com.selfanalyst.desktop.DesktopServer(config, null, server.eventStore(),
                     null, null, null, true, null, null, null, null,
                     userConfig, null);
             try {
-                desktop.start(); server.start(); base = "http://localhost:" + server.port() + "/desktop/ontology";
+                server.configureRoutes(desktop::registerRoutes); server.start(); base = "http://localhost:" + server.port() + "/desktop/ontology";
                 assertEquals(corrupt ? 503 : 200, request("GET", "/status", null, true).statusCode());
                 assertEquals(404, request("GET", "/neo4j/status", null, true).statusCode());
                 var status = client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + server.port() + "/desktop/status"))
@@ -54,7 +54,7 @@ class DesktopOntologyHttpTest {
         EventServer server = new EventServer(root.resolve("events"), 0, "ontology-test-token");
         Entity a = new Entity("a", "activity", "Project A", "", List.of(), "wiki", "entry", Instant.EPOCH, Instant.EPOCH.plusSeconds(3600), List.of(), Map.of());
         try (var ontology = new OntologyService(new OntologyStore(root.resolve("ontology.db")), () -> new Snapshot(List.of(a), List.of(), Map.of()))) {
-            new DesktopOntologyController(ontology).register(server.app()); server.start(); base = "http://localhost:" + server.port() + "/desktop/ontology";
+            server.configureRoutes(new DesktopOntologyController(ontology)::register); server.start(); base = "http://localhost:" + server.port() + "/desktop/ontology";
             assertEquals(401, request("GET", "/entities", null, false).statusCode());
             assertEquals(401, request("POST", "/entities", "{}", false).statusCode());
             var created = request("POST", "/entities", "{\"type\":\"project\",\"name\":\"Project A\",\"aliases\":[]}", true);

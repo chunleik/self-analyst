@@ -22,7 +22,7 @@ class DesktopIntegrationControllerTest {
         try (AutoCloseable cleanup=server::stop; var sessions=new ChatSessionStore(root.resolve("memory"));
              var manager=new McpManager(new IntegrationStore(root),new SessionCredentialStore(),new MailSessionPolicy(sessions),
                      Config.testDefaults(root.resolve("memory")),new PinnedHttpsClient(),new ApprovalRegistry())) {
-            new DesktopIntegrationController(manager,()->"https://model.example.com/v1").register(server.app()); server.start(0);
+            server.configureRoutes(new DesktopIntegrationController(manager,()->"https://model.example.com/v1")::register); server.start(0);
             var response=request(server,"GET","",null,null);
             assertEquals(403,response.statusCode()); assertTrue(response.body().contains("managed_desktop_required"));
             assertEquals(403, request(server, "POST", "/delete",
@@ -34,7 +34,7 @@ class DesktopIntegrationControllerTest {
         try (AutoCloseable cleanup=server::stop; var sessions=new ChatSessionStore(root.resolve("memory"));
              var manager=new McpManager(new IntegrationStore(root),new SessionCredentialStore(),new MailSessionPolicy(sessions),
                      Config.testDefaults(root.resolve("memory")),new PinnedHttpsClient(),new ApprovalRegistry())) {
-            new DesktopIntegrationController(manager,()->"https://model.example.com/v1").register(server.app()); server.start(0);
+            server.configureRoutes(new DesktopIntegrationController(manager,()->"https://model.example.com/v1")::register); server.start(0);
             assertEquals(401,request(server,"GET","",null,null).statusCode());
             assertEquals(200,request(server,"GET","",null,"integration-test-token").statusCode());
             var account=new IntegrationConfig.MailAccount("qq","qq","12345@qq.com","Synthetic",false,List.of("INBOX"),false,null,"session",0);
@@ -58,7 +58,7 @@ class DesktopIntegrationControllerTest {
         try (AutoCloseable cleanup = server::stop; var sessions = new ChatSessionStore(root.resolve("memory"));
              var manager = new McpManager(new IntegrationStore(root), new SessionCredentialStore(), new MailSessionPolicy(sessions),
                      Config.testDefaults(root.resolve("memory")), new PinnedHttpsClient(), new ApprovalRegistry())) {
-            new DesktopIntegrationController(manager, () -> "https://model.example.com/v1").register(server.app()); server.start(0);
+            server.configureRoutes(new DesktopIntegrationController(manager, () -> "https://model.example.com/v1")::register); server.start(0);
             var account = new IntegrationConfig.MailAccount("qq", "qq", "12345@qq.com", "Synthetic", false,
                     "selected", List.of("INBOX"), false, null, "session", 0);
             String json = new ObjectMapper().writeValueAsString(new IntegrationConfig(1, 0, List.of(), List.of(account), List.of()));
@@ -98,7 +98,7 @@ class DesktopIntegrationControllerTest {
             var two = new IntegrationConfig.McpServer("two", "Two", false, "streamable-http",
                     "https://example.com/two", "anonymous", null, "session", IntegrationConfig.Budget.defaults());
             var before = manager.save(0, new IntegrationConfig(1, 0, List.of(one, two), List.of(), List.of()));
-            new DesktopIntegrationController(manager, () -> "https://model.example.com/v1").register(server.app());
+            server.configureRoutes(new DesktopIntegrationController(manager, () -> "https://model.example.com/v1")::register);
             server.start(0);
             String valid = "{\"kind\":\"mcp\",\"id\":\"one\",\"expectedRevision\":1}";
             assertEquals(401, request(server, "POST", "/delete", valid, null).statusCode());
@@ -149,7 +149,7 @@ class DesktopIntegrationControllerTest {
             var before = store.save(0, new IntegrationConfig(1, 0, List.of(), List.of(), List.of(historical)));
             try (var manager = new McpManager(store, new SessionCredentialStore(), new MailSessionPolicy(sessions),
                     startup, new PinnedHttpsClient(), new ApprovalRegistry())) {
-                new DesktopIntegrationController(manager, () -> "https://model.example.com/v1").register(server.app());
+                server.configureRoutes(new DesktopIntegrationController(manager, () -> "https://model.example.com/v1")::register);
                 server.start(0);
                 var snapshot = request(server, "GET", "", null, "integration-test-token");
                 assertEquals(200, snapshot.statusCode());

@@ -67,6 +67,8 @@ assert.ok(html.indexOf('id="chat-image-previews"') < html.indexOf('id="chat-tab-
 assert.match(html, /id="chat-image-previews"[^>]*hidden/);
 assert.match(cssRule('.chat-image-previews[hidden]'), /display:\s*none/);
 assert.match(cssRule('.chat-image-previews'), /max-height:/);
+assert.match(composerTextarea, /outline:\s*none/);
 assert.doesNotMatch(styles, /\.chat-composer textarea:focus\s*\{[^}]*outline:\s*(?!none)[1-9]/);
-assert.match(cssRule('.chat-composer:has(textarea:focus-visible)'), /outline:\s*2px solid/);
-assert.match(cssRule('.chat-composer:focus-within'), /border-color:/);
+assert.doesNotMatch(styles, /\.chat-composer:has\(textarea:focus-visible\)\s*\{[^}]*outline:\s*(?!none)/);
+assert.doesNotMatch(styles, /\.chat-composer:focus-within\s*\{[^}]*border-color:/);
+assert.match(cssRule('.chat-composer button:focus-visible'), /outline:\s*2px solid/);

@@ -49,9 +49,12 @@ def main():
             textarea = page.locator('#chat-tab-input')
             previews = page.locator('#chat-image-previews')
             expect(previews).to_be_hidden()
+            resting_border = page.locator('#chat-composer').evaluate('e => getComputedStyle(e).borderTopColor')
             textarea.fill('Text remains while pictures are added')
             textarea.focus()
             assert textarea.evaluate('e => getComputedStyle(e).outlineStyle') == 'none'
+            assert page.locator('#chat-composer').evaluate('e => getComputedStyle(e).outlineStyle') == 'none'
+            assert page.locator('#chat-composer').evaluate('e => getComputedStyle(e).borderTopColor') == resting_border
             expect(page.locator('.chat-image-help, details')).to_have_count(0)
             # Exercise the production paste listener using a real decoded PNG File.
             page.evaluate('''async () => {

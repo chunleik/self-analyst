@@ -19,7 +19,7 @@ BOOTSTRAP = (UI / 'init.js').read_text().split('var initializationPending')[0] +
   cacheDom(); state.lang = new URLSearchParams(location.search).get('lang') || 'en';
   await loadI18n(state.lang); applyI18n(document); document.documentElement.lang = state.lang;
   setupEvents(); hideError(); state.configOpen = true; state.dom.configModal.classList.remove('hidden');
-  await switchConfigView('integrations'); window.integrationsFixtureReady = state.tab === 'mcp' && !state.configOpen;
+  await switchConfigView('integrations'); window.integrationsFixtureReady = state.configOpen && state.configView === 'integrations';
 })();
 """
 
@@ -185,18 +185,18 @@ def check_browser(server, output, executable):
                 def accepted_delete():
                     page.once('dialog', lambda dialog: dialog.accept()); button('integrations.action.delete').click()
                 reset(examples=True)
-                expect(page.locator('#mcp-nav-tab')).to_have_attribute('aria-current', 'page')
-                expect(page.locator('#tab-mcp')).to_be_visible()
-                expect(page.locator('#config-modal')).not_to_be_visible()
-                expect(page.locator('#tab-mcp .mcp-account')).to_contain_text('Synthetic mailbox')
-                expect(page.locator('#tab-mcp .mcp-review')).to_contain_text('review@example.test')
+                expect(page.locator('#mcp-nav-tab')).to_have_count(0)
+                expect(page.locator('#tab-mcp')).to_have_count(0)
+                expect(page.locator('#config-modal')).to_be_visible()
+                expect(page.locator('#config-modal .mcp-account')).to_contain_text('Synthetic mailbox')
+                expect(page.locator('#config-modal .mcp-review')).to_contain_text('review@example.test')
                 expect(page.get_by_role('checkbox', name=text('mcp.allowSend'), exact=True)).not_to_be_checked()
                 for width, height in [(1280, 1000), (390, 800)]:
                     page.set_viewport_size({'width': width, 'height': height})
-                    expect(page.locator('#tab-mcp .mcp-management')).to_be_visible()
-                    assert page.locator('#tab-mcp').evaluate('e => e.scrollWidth <= e.clientWidth + 2')
+                    expect(page.locator('#config-modal .mcp-management')).to_be_visible()
+                    assert page.locator('#config-modal .mcp-management').evaluate('e => e.scrollWidth <= e.clientWidth + 2')
                     page.screenshot(path=str(output / f'mcp-management-{lang}-{width}x{height}.png'))
-                checks.append(f'{lang}: MCP top-level and guarded settings shortcut, account scope, explicit pending review, desktop/narrow screenshots')
+                checks.append(f'{lang}: MCP management inside Settings Connections & Tools, no top-bar MCP tab, account scope, explicit pending review, desktop/narrow screenshots')
                 reset()
                 # Empty drafts are independently removable without any persistence or network action.
                 button('integrations.add.mcp').click(); button('integrations.add.mcp').click()

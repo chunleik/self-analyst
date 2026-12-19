@@ -320,7 +320,7 @@ DesktopServer 创建本体服务，注册 `/desktop/ontology` 的受认证 API �
 
 ## 11. MCP 与进程内邮箱
 
-本节新增的顶栏 MCP、回环共享和邮箱写入对应 `add-mcp-tool-management` 开发变更，不能从源码存在推断已经发版或通过实机验收。
+本节新增的本机回环 MCP 共享与邮箱写入能力统一承载于配置弹窗的“连接与工具”视图（原 `add-mcp-tool-management` 顶栏入口已回迁），不能从源码存在推断已经发版或通过实机验收。
 
 `IntegrationStore` 在数据根准入之后管理独立版本化 JSON 与 revision CAS，`IntegrationCredentialStore` 提供默认 session 与显式 Windows 系统凭据库实现，凭据绑定精确目标。`websearch.*` 和 `WEBSEARCH_*` 在配置解析、状态与管理接口中退役，合法 TOML 原文可保留；不会创建 `legacy-websearch` 连接、复制地址与凭据或沿用历史批准。Parallel Search 预设仅提供公共端点和协议，重新添加后采用现有外部 MCP 连接和批准流程。
 
@@ -346,6 +346,6 @@ DesktopServer 创建本体服务，注册 `/desktop/ontology` 的受认证 API �
 
 ### 隔离邮箱写入
 
-管理页分别决定允许申请草稿/发送，默认关闭；保存 SMTP 授权码不等于开启发送。应用内调用走聊天审批，本机客户端的待审草稿/发送在 MCP 页通过受管桌面审批。请求的发件账号、收件人、主题和完整正文规范化成不可变载荷，逐次批准不可复用，服务端写入前重新校验当前授权；仅持有客户端令牌不能写入。
+管理视图分别决定允许申请草稿/发送，默认关闭；保存 SMTP 授权码不等于开启发送。应用内调用走聊天审批，本机客户端的待审草稿/发送在配置弹窗的“连接与工具”视图通过受管桌面审批。请求的发件账号、收件人、主题和完整正文规范化成不可变载荷，逐次批准不可复用，服务端写入前重新校验当前授权；仅持有客户端令牌不能写入。
 
 `MailWriteService` 和 `AngusMailWriteTransport` 与既有只读路径分开，使用有界纯文本和有限执行时间。草稿需要服务商返回唯一且在授权范围内的 `\Drafts`，只执行一次 IMAP APPEND；发信走服务商固定 SMTPS 端点，使用独立授权码且不自动追加 Sent。TLS 继续校验证书链与名称。失败、不确定后果或超时不自动重试；SMTP 接收仅能证明提交被服务端接收，不能证明送达。合成测试不能替代真实邮箱、Windows 凭据库、原生分发或具体的同机客户端互操作验收。用户说明见[连接指南](integrations.md)、[邮箱指南](mail-integration.md)和[隐私说明](../PRIVACY.md)。

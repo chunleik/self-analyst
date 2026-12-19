@@ -53,15 +53,18 @@ function fixture() {
     texts: () => nodes().map(node => node.textContent).join('\n') };
 }
 
-test('MCP is a top-level tab with one editor and Settings remains a guarded shortcut', () => {
-  const html = read('index.html'), ui = read('ui.js');
-  assert.match(html, /data-tab="mcp" aria-controls="tab-mcp"/);
-  assert.match(html, /id="tab-mcp"[^>]*aria-labelledby="mcp-nav-tab"/);
+test('MCP management is mounted inside Settings Connections and Tools with no top-level MCP tab', () => {
+  const html = read('index.html'), ui = read('ui.js'), layout = read('config-layout.css');
+  assert.doesNotMatch(html, /data-tab="mcp"|id="mcp-nav-tab"|id="tab-mcp"/);
   assert.match(html, /data-config-view="integrations"/);
-  assert.match(ui, /view === "integrations"[\s\S]{0,110}closeConfigModal\(\)[\s\S]{0,110}switchTab\("mcp"\)/);
-  assert.match(ui, /state\.mcpView\.saving\(\) \|\| state\.mcpView\.dirty\(\) && !window\.confirm/);
-  assert.match(ui, /state\.mcpView\.destroy\(\)/);
+  assert.match(ui, /view === "integrations"[\s\S]{0,120}state\.integrationsView = mountMcpManagement\(state\.dom\.configGrid\)/);
+  assert.doesNotMatch(ui, /view === "integrations"[\s\S]{0,110}closeConfigModal\(\)/);
+  assert.doesNotMatch(ui, /state\.mcpView/);
+  assert.match(ui, /state\.integrationsView && state\.integrationsView\.dirty\(\)/);
+  assert.match(ui, /state\.integrationsView && state\.integrationsView\.saving\(\)/);
+  assert.match(ui, /state\.integrationsView\.destroy\(\)/);
   assert.doesNotMatch(ui, /mountIntegrations\(/);
+  assert.match(layout, /#config-modal \.mcp-management[\s\S]*overflow-y:\s*auto/);
 });
 
 test('opening/polling is read only, defaults are off and dirty policy survives polling', async () => {

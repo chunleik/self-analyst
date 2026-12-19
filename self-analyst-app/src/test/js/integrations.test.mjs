@@ -124,28 +124,32 @@ test('metadata edits invalidate old status replies and require save before netwo
   assert.equal(h.calls.filter(call => !call[0].startsWith('/mail/folders')).length, 2); pending.resolve(snapshot()); await refresh; assert.equal(h.model.entry().displayName, 'Draft');
 });
 
-test('connections opens the guarded MCP tab, lazy mounts once and blocks loss of dirty or busy edits', async () => {
-  let approved = false, destroyed = 0, mounts = 0, llmMounts = 0, busy = false;
+test('connections mounts MCP management in Settings modal once and blocks loss of dirty or busy edits', async () => {
+  let approved = false, destroyed = 0, mounts = 0, llmMounts = 0, busy = false, dirty = true;
   const classList = { add() {}, remove() {}, toggle() {} };
   const tab = { classList };
   const state = { tab: 'agent', configOpen: false, configSaving: false, configDirty: false,
     dom: { tabs: [], tabAgent: tab, tabChat: tab, tabFiles: tab,
-      configModal: { dataset: {}, classList }, configGrid: { classList } } };
-  const context = vm.createContext({ state, document: { getElementById: id => id === 'tab-mcp' ? tab : null },
+      configModal: { dataset: {}, classList }, configGrid: { classList, innerHTML: '' } } };
+  const context = vm.createContext({ state, document: { getElementById: () => null },
     window: { confirm: () => approved }, t: key => key,
     mountLlmSettings: () => { llmMounts++; return { dirty: () => false, destroy() {} }; },
-    mountMcpManagement: () => { mounts++; return { dirty: () => true, saving: () => busy, destroy: () => destroyed++ }; } });
+    mountMcpManagement: () => { mounts++; return { dirty: () => dirty, saving: () => busy, destroy: () => destroyed++ }; } });
   vm.runInContext(ui, context); await context.openConfigModal(); assert.equal(llmMounts, 1); assert.equal(mounts, 0);
   state.configDirty = true;
-  await context.switchConfigView('integrations'); assert.equal(mounts, 0); assert.equal(state.configOpen, true);
+  await context.switchConfigView('integrations'); assert.equal(mounts, 0); assert.equal(state.configOpen, true); assert.equal(state.configView, 'llm');
   approved = true;
-  await context.switchConfigView('integrations'); assert.equal(mounts, 1); assert.equal(state.configOpen, false);
-  context.switchTab('mcp'); assert.equal(mounts, 1);
-  approved = false; context.switchTab('agent'); assert.equal(destroyed, 0); assert.equal(state.tab, 'mcp');
-  approved = true; busy = true; context.switchTab('agent'); assert.equal(destroyed, 0);
-  busy = false; context.switchTab('agent'); assert.equal(destroyed, 1); assert.equal(state.tab, 'agent');
+  await context.switchConfigView('integrations'); assert.equal(mounts, 1); assert.equal(state.configOpen, true); assert.equal(state.configView, 'integrations');
+  await context.switchConfigView('integrations'); assert.equal(mounts, 1);
+  context.switchTab('mcp'); assert.equal(state.tab, 'agent');
+  approved = false; await context.switchConfigView('llm'); assert.equal(destroyed, 0); assert.equal(state.configView, 'integrations');
+  approved = true; busy = true; await context.switchConfigView('llm'); assert.equal(destroyed, 0);
+  context.closeConfigModal(); assert.equal(destroyed, 0); assert.equal(state.configOpen, true);
+  busy = false; approved = false; context.closeConfigModal(); assert.equal(destroyed, 0); assert.equal(state.configOpen, true);
+  approved = true; context.closeConfigModal(); assert.equal(destroyed, 1); assert.equal(state.configOpen, false);
   await context.openConfigModal(); assert.equal(state.configView, 'llm'); assert.equal(llmMounts, 2);
-  await context.switchConfigView('integrations'); assert.equal(mounts, 2); assert.equal(state.configOpen, false);
+  dirty = false; await context.switchConfigView('integrations'); assert.equal(mounts, 2); assert.equal(state.configOpen, true);
+  await context.switchConfigView('llm'); assert.equal(destroyed, 2); assert.equal(state.configView, 'llm');
 });
 
 test('new views never use HTML injection or browser persistence; catalogs cover literal keys and mobile layout', () => {

@@ -248,7 +248,9 @@ public class DesktopConfigController {
                     "autoOpenWindow", "autoOpenWindow",
                     "auto_open", "autoOpenWindow",
                     "autoStartBackend", "autoStartBackend",
-                    "auto_start", "autoStartBackend");
+                    "auto_start", "autoStartBackend",
+                    "knowledgeEnabled", "knowledge.enabled",
+                    "knowledge.enabled", "knowledge.enabled");
             case "embedding" -> mapKey(rawKey, prefix,
                     "embeddingEnabled", "enabled",
                     "embeddingBaseUrl", "base-url",
@@ -701,6 +703,7 @@ public class DesktopConfigController {
         m.put("hideToTray", field("hideToTray", eff.getProperty("desktop.hideToTray", "true")));
         m.put("autoOpenWindow", field("autoOpenWindow", eff.getProperty("desktop.autoOpenWindow", "true")));
         m.put("autoStartBackend", field("autoStartBackend", eff.getProperty("desktop.autoStartBackend", "true")));
+        m.put("knowledgeEnabled", field("knowledgeEnabled", eff.getProperty("desktop.knowledge.enabled", "false")));
         return m;
     }
 

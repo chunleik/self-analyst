@@ -21,6 +21,7 @@ public final class ConfigApplicationService implements AutoCloseable {
     private Supplier<Map<String, Object>> runtimeStatus;
     private Supplier<LlmSettings> runtimeSettings;
     private Consumer<Config> applyPrivacy;
+    private Consumer<Config> applyDesktopUi;
 
     private interface Pending extends AutoCloseable {
         void publish();
@@ -63,6 +64,10 @@ public final class ConfigApplicationService implements AutoCloseable {
     /** 回调只发布内存快照，不执行 I/O；与配置提交共用串行锁。 */
     public void attachPrivacy(Consumer<Config> callback) {
         synchronized (lock) { applyPrivacy = Objects.requireNonNull(callback); }
+    }
+    /** 回调只发布桌面界面开关的内存快照，不执行 I/O；与配置提交共用串行锁。 */
+    public void attachDesktopUi(Consumer<Config> callback) {
+        synchronized (lock) { applyDesktopUi = Objects.requireNonNull(callback); }
     }
     public ConfigResolver.Snapshot resolve(Properties user) { return ConfigResolver.resolve(user, environment); }
     public ConfigResolver.Snapshot saved() {
@@ -148,6 +153,10 @@ public final class ConfigApplicationService implements AutoCloseable {
                 applyPrivacy.accept(proposed.config());
                 ConfigPolicy.PRIVACY.forEach(key -> running.put(key, proposed.values().get(key).value()));
             }
+            if (applyDesktopUi != null) {
+                applyDesktopUi.accept(proposed.config());
+            }
+            ConfigPolicy.DESKTOP_UI.forEach(key -> running.put(key, proposed.values().get(key).value()));
             revision++;
             if (runtimeSettings != null) running.putAll(runtimeSettings.get().properties());
             return result(proposed, flat.keySet());

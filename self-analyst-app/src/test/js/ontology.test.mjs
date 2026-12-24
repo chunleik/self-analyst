@@ -351,3 +351,67 @@ test('ontology locale keys stay paired across English and Chinese', () => {
     .filter(key => key.startsWith('ontology.')).sort();
   assert.deepEqual(keys('en'), keys('zh'));
 });
+
+test('knowledge nav tab starts hidden and follows status.ui.knowledgeEnabled live', () => {
+  const html = fs.readFileSync(new URL('../../main/resources/desktop-ui/index.html', import.meta.url), 'utf8');
+  assert.match(html, /<button class="tab hidden" data-tab="knowledge"/);
+
+  const uiSource = fs.readFileSync(new URL('../../main/resources/desktop-ui/ui.js', import.meta.url), 'utf8');
+  const classList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      add: name => set.add(name),
+      remove: name => set.delete(name),
+      toggle: (name, force) => {
+        if (force === true) set.add(name);
+        else if (force === false) set.delete(name);
+        else if (set.has(name)) set.delete(name);
+        else set.add(name);
+        return set.has(name);
+      },
+      contains: name => set.has(name),
+    };
+  };
+  const agentTab = { dataset: { tab: 'agent' }, classList: classList(['tab', 'active']) };
+  const knowledgeNavTab = { dataset: { tab: 'knowledge' }, classList: classList(['tab', 'hidden']) };
+  const tabAgent = { classList: classList(['tab-content', 'active']) };
+  const tabChat = { classList: classList(['tab-content']) };
+  const tabFiles = { classList: classList(['tab-content']) };
+  const tabKnowledge = { classList: classList(['tab-content']) };
+  let opened = 0;
+  const ctx = vm.createContext({
+    state: {
+      tab: 'agent',
+      status: { ui: { knowledgeEnabled: false } },
+      dom: { tabs: [agentTab, knowledgeNavTab], knowledgeNavTab, tabAgent, tabChat, tabFiles },
+    },
+    document: { getElementById: id => (id === 'tab-knowledge' ? tabKnowledge : null) },
+    openKnowledge: () => { opened++; },
+    t: key => key,
+    escHtml: v => String(v ?? ''),
+  });
+  vm.runInContext(uiSource, ctx);
+
+  assert.equal(ctx.isKnowledgeUiEnabled(null), false);
+  assert.equal(ctx.isKnowledgeUiEnabled({}), false);
+  ctx.syncKnowledgeUiVisibility();
+  assert.equal(knowledgeNavTab.classList.contains('hidden'), true);
+  ctx.switchTab('knowledge');
+  assert.equal(ctx.state.tab, 'agent');
+  assert.equal(opened, 0);
+
+  ctx.state.status = { ui: { knowledgeEnabled: true } };
+  ctx.syncKnowledgeUiVisibility();
+  assert.equal(knowledgeNavTab.classList.contains('hidden'), false);
+  ctx.switchTab('knowledge');
+  assert.equal(ctx.state.tab, 'knowledge');
+  assert.equal(tabKnowledge.classList.contains('active'), true);
+  assert.equal(opened, 1);
+
+  ctx.state.status = { ui: { knowledgeEnabled: false } };
+  ctx.syncKnowledgeUiVisibility();
+  assert.equal(knowledgeNavTab.classList.contains('hidden'), true);
+  assert.equal(ctx.state.tab, 'agent');
+  assert.equal(tabAgent.classList.contains('active'), true);
+  assert.equal(tabKnowledge.classList.contains('active'), false);
+});

@@ -10,10 +10,12 @@ public final class ConfigPolicy {
             "llm.provider", "llm.chatgpt-account", "llm.chatgpt-model");
     public static final Set<String> PRIVACY = Set.of(
             "events.collection.excludeApps", "wiki.privacy.excludeApps", "wiki.privacy.excludeSites");
+    public static final Set<String> DESKTOP_UI = Set.of("desktop.knowledge.enabled");
     private static final Set<String> DYNAMIC = Set.of(
             "agent.allowAgentTasks", "agent.cacheSummaries", "desktop.hideToTray", "desktop.autoOpenWindow");
     public static boolean requiresRestart(String key) {
-        return SupportedKeys.contains(key) && !LLM.contains(key) && !PRIVACY.contains(key) && !DYNAMIC.contains(key);
+        return SupportedKeys.contains(key) && !LLM.contains(key) && !PRIVACY.contains(key)
+                && !DESKTOP_UI.contains(key) && !DYNAMIC.contains(key);
     }
     public static String component(String key) {
         if (LLM.contains(key)) return "llm";

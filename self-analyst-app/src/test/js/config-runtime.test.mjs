@@ -226,3 +226,59 @@ test("unchanged polling does not rebuild an expanded source table", async () => 
   await h.context.refreshConfigRuntime();
   assert.equal(h.elements.get("config-runtime-status").innerHTML, "expanded by user");
 });
+
+test("knowledge UI toggle edits only desktop.knowledge.enabled and preserves pending TOML", () => {
+  const h = harness();
+  const desktopSection = "# keep\r\n[desktop]\r\nknowledge.enabled = false # keep\r\n[llm]\r\nmodel = \"pending\"\r\n";
+  assert.equal(h.context.editKnowledgeDraft(desktopSection, true), desktopSection.replace("false", "true"));
+
+  const subtable = "[desktop.knowledge]\nenabled = 'true' # note\n";
+  assert.equal(h.context.editKnowledgeDraft(subtable, false), "[desktop.knowledge]\nenabled = false # note\n");
+
+  const topLevel = "desktop.knowledge.enabled = false\n[llm]\nmodel = \"gpt-4o\"\n";
+  assert.equal(h.context.editKnowledgeDraft(topLevel, true), "desktop.knowledge.enabled = true\n[llm]\nmodel = \"gpt-4o\"\n");
+
+  const template = "[desktop]\n# hideToTray = true\n# knowledge.enabled = false\n";
+  assert.equal(
+    h.context.editKnowledgeDraft(template, true),
+    "[desktop]\nknowledge.enabled = true\n# hideToTray = true\n# knowledge.enabled = false\n",
+  );
+
+  assert.equal(
+    h.context.editKnowledgeDraft("[llm]\nmodel = \"pending\"\n", true),
+    "[llm]\nmodel = \"pending\"\n[desktop]\nknowledge.enabled = true\n",
+  );
+
+  assert.equal(h.context.editKnowledgeDraft("[desktop]\nknowledge.enabled = \"maybe\"\n", true), null);
+  assert.equal(h.context.editKnowledgeDraft("[desktop]\nknowledge.enabled = true\nknowledge.enabled = false\n", true), null);
+  assert.equal(h.context.editKnowledgeDraft("desktop = \"occupied\"\n", true), null);
+  assert.equal(h.context.editKnowledgeDraft("[desktop.knowledge.enabled]\nvalue = true\n", true), null);
+  assert.equal(h.context.editKnowledgeDraft("desktop = { knowledge = { enabled = true } }\n", true), null);
+});
+
+test("saving knowledge UI toggle refreshes status immediately without restart and handles failures", async () => {
+  const h = harness();
+  const knowledgeCheckbox = { disabled: false };
+  h.elements.set("config-knowledge-ui", knowledgeCheckbox);
+  h.elements.set("config-raw-editor", { value: "[desktop]\nknowledge.enabled = true\n" });
+  let statusBarUpdates = 0;
+  h.context.updateStatusBar = () => { statusBarUpdates++; };
+  let finishSave;
+  h.context.api.saveRawConfig = () => new Promise(resolve => { finishSave = resolve; });
+  h.context.api.getStatus = () => Promise.resolve({ ui: { knowledgeEnabled: true } });
+
+  const saving = h.context.saveAllConfig();
+  assert.equal(knowledgeCheckbox.disabled, true);
+  finishSave({ saved: true, restartRequired: [], unknownKeys: [], application: {} });
+  await saving;
+  assert.equal(statusBarUpdates, 1);
+  assert.equal(h.state.status.ui.knowledgeEnabled, true);
+  assert.match(h.elements.get("restart-config-btn").className, /hidden/);
+
+  h.state.configDirty = true;
+  h.context.api.saveRawConfig = () => Promise.reject(new Error("write failed"));
+  await h.context.saveAllConfig();
+  assert.equal(knowledgeCheckbox.disabled, false);
+  assert.equal(statusBarUpdates, 1);
+  assert.equal(h.state.configDirty, true);
+});

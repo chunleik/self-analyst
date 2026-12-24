@@ -87,7 +87,8 @@ public record Config(
         String wikiExcludeSites,
         String llmProvider,
         String llmChatgptAccount,
-        String llmChatgptModel) {
+        String llmChatgptModel,
+        boolean desktopKnowledgeEnabled) {
 
     private static final Logger log = LoggerFactory.getLogger(Config.class);
 
@@ -310,6 +311,8 @@ public record Config(
         int desktopSummaryMaxTimelineLlm = parseIntOr(props,
                 values.get("desktop.summary.maxTimelineLlm", "4"), 4);
         if (desktopSummaryMaxTimelineLlm < 0) desktopSummaryMaxTimelineLlm = 0;
+        boolean desktopKnowledgeEnabled = parseBooleanStrict(
+                values.get("desktop.knowledge.enabled", "false"), "desktop.knowledge.enabled");
         String budgetMode = values.get("llm.budget.mode", "warn")
                 .trim().toLowerCase();
         if (!budgetMode.equals("off") && !budgetMode.equals("warn") && !budgetMode.equals("block")) {
@@ -352,7 +355,8 @@ public record Config(
                 agentCompactionKeepTokens, desktopSummaryMaxTimelineLlm,
                 budgetMode, budgetDailyTokens, budgetWarnRatio,
                 appLanguage, LangResolver.resolve(appLanguage, Locale.getDefault()),
-                values.get("events.collection.excludeApps", ""), wikiExcludeApps, wikiExcludeSites, provider, chatgptAccount, chatgptModel);
+                values.get("events.collection.excludeApps", ""), wikiExcludeApps, wikiExcludeSites, provider, chatgptAccount, chatgptModel,
+                desktopKnowledgeEnabled);
     }
 
     /**
@@ -382,7 +386,7 @@ public record Config(
                 8, false, 30, 60000, 10, 12000,
                 4, "warn", 100000000L, 0.8,
                 "auto", LangResolver.resolve("auto", Locale.getDefault()),
-                "", "", "", "api-key", "", "");
+                "", "", "", "api-key", "", "", false);
     }
 
     /** Load the classpath {@code application.properties} defaults (empty if absent). */

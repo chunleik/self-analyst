@@ -51,6 +51,7 @@ function updateStatusBar() {
   if (typeof syncFileUiVisibility === "function") {
     syncFileUiVisibility();
   }
+  syncKnowledgeUiVisibility();
 
   // LLM
   var llmOk = st.llm && st.llm.configured;
@@ -99,7 +100,28 @@ function setStatusDotByState(el, status, label) {
 
 // ---- Tab Switching ----
 
+function isKnowledgeUiEnabled(status) {
+  var ui = status && status.ui;
+  return !!(ui && ui.knowledgeEnabled === true);
+}
+
+function syncKnowledgeUiVisibility() {
+  var visible = isKnowledgeUiEnabled(state.status);
+  var nav = (state.dom && state.dom.knowledgeNavTab)
+    || (typeof document !== "undefined" && typeof document.querySelector === "function"
+      ? document.querySelector('[data-tab="knowledge"]') : null);
+  if (nav && nav.classList) {
+    nav.classList.toggle("hidden", !visible);
+  }
+  if (!visible && state.tab === "knowledge") {
+    switchTab("agent");
+  }
+}
+
 function switchTab(tab) {
+  if (tab === "knowledge" && !isKnowledgeUiEnabled(state.status)) {
+    return;
+  }
   if (tab === "files"
       && typeof isFileCollectionEnabled === "function"
       && !isFileCollectionEnabled(state.filesOverview, state.status)) {

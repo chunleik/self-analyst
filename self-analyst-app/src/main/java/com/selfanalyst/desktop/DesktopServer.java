@@ -276,6 +276,8 @@ public class DesktopServer {
         this.configCtrl = new DesktopConfigController(config, userConfigStore);
         this.configCtrl.setChatGptSessions(chatGptSessions);
         var configuration = userConfigStore.application(config);
+        var knowledgeUiEnabled = new java.util.concurrent.atomic.AtomicBoolean(config.desktopKnowledgeEnabled());
+        configuration.attachDesktopUi(next -> knowledgeUiEnabled.set(next.desktopKnowledgeEnabled()));
         this.privacyCtrl = new DesktopPrivacyController(configuration, eventStore);
         this.llmSettings = new DesktopLlmSettingsController(userConfigStore.application(config));
         this.language = config.effectiveLanguage();
@@ -287,6 +289,7 @@ public class DesktopServer {
                 config, watcherManager, contentWatcher,
                 contentPersistenceReady, contentMigrationError,
                 fileCtrl::collectorStatus);
+        this.statusCtrl.setKnowledgeUiEnabledSupplier(knowledgeUiEnabled::get);
         if (agent != null) this.statusCtrl.setLlmSettingsSupplier(agent::llmSettings);
         this.statusCtrl.setChatGptAvailability(account -> chatGptSessions.isConnected(account) && chatGptGate.available(account));
         this.memoryCtrl = longTermMemoryService != null

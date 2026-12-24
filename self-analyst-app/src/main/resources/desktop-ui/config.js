@@ -21,6 +21,7 @@ function renderConfigTab() {
     +   '<button id="test-llm-btn" class="btn btn-sm btn-outline" type="button">' + escHtml(t("config.testLlm")) + '</button>'
     +   '<button id="test-embedding-btn" class="btn btn-sm btn-outline" type="button">' + escHtml(t("config.testEmbedding")) + '</button>'
     + '</div>'
+    + renderKnowledgeSetting(state.configRawText || "")
     + renderLanguageSetting(state.configRawText || "")
     + '</div></div><div class="config-scroll-area">';
 
@@ -196,6 +197,15 @@ function handleConfigFieldChange(e) {
     }
     return;
   }
+  if (target && target.id === "config-knowledge-ui") {
+    var editor = document.getElementById("config-raw-editor");
+    var updated = editKnowledgeDraft(editor.value, !!target.checked);
+    if (updated != null && !state.configSaving && !state.configLoadError) {
+      editor.value = updated;
+      updateConfigDirtyState();
+    }
+    return;
+  }
   if (target && target.id === "config-raw-editor") {
     updateConfigDirtyState();
   }
@@ -210,6 +220,15 @@ function updateConfigDirtyState() {
   updateConfigActionBar();
   var language = document.getElementById("config-language-setting");
   if (language) language.outerHTML = renderLanguageSetting(state.configRawText);
+  var knowledgeSetting = document.getElementById("config-knowledge-setting");
+  if (knowledgeSetting) {
+    var refocus = typeof document !== "undefined" && document.activeElement && document.activeElement.id === "config-knowledge-ui";
+    knowledgeSetting.outerHTML = renderKnowledgeSetting(state.configRawText);
+    if (refocus) {
+      var knowledgeCheckbox = document.getElementById("config-knowledge-ui");
+      if (knowledgeCheckbox && typeof knowledgeCheckbox.focus === "function") knowledgeCheckbox.focus();
+    }
+  }
 }
 
 function updateConfigActionBar() {
@@ -246,6 +265,10 @@ function updateConfigActionBar() {
   var languageSelect = document.getElementById("config-language");
   if (languageSelect) {
     languageSelect.disabled = busy || state.configLoadError || !languageDraft(currentEditorText());
+  }
+  var knowledgeCheckbox = document.getElementById("config-knowledge-ui");
+  if (knowledgeCheckbox) {
+    knowledgeCheckbox.disabled = busy || state.configLoadError || !knowledgeDraft(currentEditorText());
   }
   var editor = document.getElementById("config-raw-editor");
   if (editor) editor.readOnly = busy || state.configLoadError;
@@ -298,6 +321,14 @@ function saveAllConfig() {
     if (resp && resp.application) state.configRuntime = { application: resp.application };
     renderConfigTab();
     refreshConfigRuntime();
+    if (api && typeof api.getStatus === "function") {
+      return api.getStatus().then(function (st) {
+        if (!st) return;
+        state.status = st;
+        if (typeof updateStatusBar === "function") updateStatusBar();
+        else if (typeof syncKnowledgeUiVisibility === "function") syncKnowledgeUiVisibility();
+      }).catch(function () {});
+    }
   }).catch(function (err) {
     // Save failed: keep dirty state and baseline untouched. SPEC-CFGUI-UI-003f.
     state.configSaving = false;
@@ -446,6 +477,90 @@ function renderLanguageSetting(text) {
     + options.map(function (lang) { return '<option value="' + escHtml(lang.code) + '"' + (lang.code === selected ? ' selected' : '') + '>' + escHtml(lang.displayName) + '</option>'; }).join("")
     + '</select></label> <span>' + escHtml(t("config.languageCurrent", { language: state.lang })) + '</span>'
     + (!draft ? '<p>' + escHtml(t("config.languageUnsafe")) + '</p>' : '') + '</div>';
+}
+
+function knowledgeDraft(text) {
+  var table = "", seen = Object.create(null), tables = Object.create(null), implicit = Object.create(null);
+  var found = null, desktopInsertion = null, knowledgeInsertion = null, offset = 0;
+  var lines = (text || "").split(/(?<=\n)/);
+  var scalar = /^(?:"(?:[^"\\\x00-\x08\x0a-\x1f]|\\["\\btnfr])*"|'[^'\x00-\x08\x0a-\x1f]*'|true|false|[+-]?(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)\s*(?:#.*)?$/;
+  for (var i = 0; i < lines.length; i++) {
+    var raw = lines[i], line = raw.replace(/[\r\n]+$/, "");
+    if (/^\s*(?:#.*)?$/.test(line)) { offset += raw.length; continue; }
+    var header = /^\s*\[([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\]\s*(?:#.*)?$/.exec(line);
+    if (header) {
+      table = header[1];
+      if (tables[table] || implicit[table] || Object.keys(seen).some(function (key) { return table === key || table.indexOf(key + ".") === 0; })) return null;
+      tables[table] = true;
+      if (table === "desktop") desktopInsertion = offset + raw.length;
+      if (table === "desktop.knowledge") knowledgeInsertion = offset + raw.length;
+      offset += raw.length; continue;
+    }
+    var assignment = /^(\s*)([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(\s*=\s*)(.*)$/.exec(line);
+    if (!assignment || !scalar.test(assignment[4]) || /"""|'''/.test(assignment[4])) return null;
+    var key = (table ? table + "." : "") + assignment[2];
+    if (Object.keys(seen).some(function (previous) { return previous === key || key.indexOf(previous + ".") === 0 || previous.indexOf(key + ".") === 0; })) return null;
+    var parts = assignment[2].split(".");
+    for (var part = 1; part < parts.length; part++) implicit[(table ? table + "." : "") + parts.slice(0, part).join(".")] = true;
+    seen[key] = true;
+    if (key === "desktop.knowledge.enabled") {
+      var match = /^(true|false|"(?:true|false)"|'(?:true|false)')(?=\s*(?:#.*)?$)/i.exec(assignment[4]);
+      if (!match) return null;
+      var normalized = match[1].replace(/^['"]|['"]$/g, "").toLowerCase();
+      found = {
+        start: offset + assignment[1].length + assignment[2].length + assignment[3].length,
+        length: match[1].length,
+        value: normalized === "true"
+      };
+    }
+    offset += raw.length;
+  }
+  if (seen.desktop || seen["desktop.knowledge"] || implicit["desktop.knowledge.enabled"]
+      || Object.keys(tables).some(function (key) {
+        return key === "desktop.knowledge.enabled" || key.indexOf("desktop.knowledge.enabled.") === 0;
+      })) return null;
+  return {
+    found: found,
+    desktopInsertion: desktopInsertion,
+    knowledgeInsertion: knowledgeInsertion,
+    implicitDesktop: !!implicit.desktop
+  };
+}
+
+function editKnowledgeDraft(text, enabled) {
+  if (typeof enabled !== "boolean") return null;
+  var draft = knowledgeDraft(text);
+  if (!draft) return null;
+  var literal = enabled ? "true" : "false";
+  if (draft.found) {
+    return text.slice(0, draft.found.start) + literal + text.slice(draft.found.start + draft.found.length);
+  }
+  var newline = text.indexOf("\r\n") >= 0 ? "\r\n" : "\n";
+  if (draft.knowledgeInsertion != null) {
+    var kPrefix = text.slice(0, draft.knowledgeInsertion);
+    return kPrefix + (kPrefix.endsWith("\n") ? "" : newline) + "enabled = " + literal + newline + text.slice(draft.knowledgeInsertion);
+  }
+  if (draft.desktopInsertion != null) {
+    var dPrefix = text.slice(0, draft.desktopInsertion);
+    return dPrefix + (dPrefix.endsWith("\n") ? "" : newline) + "knowledge.enabled = " + literal + newline + text.slice(draft.desktopInsertion);
+  }
+  if (draft.implicitDesktop) {
+    return "desktop.knowledge.enabled = " + literal + newline + text;
+  }
+  return text + (text === "" || text.endsWith("\n") ? "" : newline) + "[desktop]" + newline + "knowledge.enabled = " + literal + newline;
+}
+
+function renderKnowledgeSetting(text) {
+  var draft = knowledgeDraft(text);
+  var checked = draft && draft.found
+    ? draft.found.value
+    : (typeof isKnowledgeUiEnabled === "function" && isKnowledgeUiEnabled(state.status));
+  var disabled = !draft || state.configSaving || state.configRestarting || state.configLoadError;
+  return '<div id="config-knowledge-setting"><label>'
+    + '<input id="config-knowledge-ui" type="checkbox"'
+    + (checked ? ' checked' : '') + (disabled ? ' disabled' : '') + '> '
+    + escHtml(t("config.knowledgeUi")) + '</label>'
+    + (!draft ? '<p>' + escHtml(t("config.knowledgeUnsafe")) + '</p>' : '') + '</div>';
 }
 
 function configRestartInvoke() {

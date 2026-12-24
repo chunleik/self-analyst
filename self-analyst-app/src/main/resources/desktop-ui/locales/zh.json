@@ -487,6 +487,8 @@
   "config.languageCurrent": "当前生效：{language}",
   "config.languageUnsafe": "请先修正 TOML，或在文本编辑器中修改语言。",
   "config.languageRestart": "语言将在退出并重新启动应用后生效；独立后端需重启后刷新页面。",
+  "config.knowledgeUi": "显示知识界面",
+  "config.knowledgeUnsafe": "请先修正 TOML，或在文本编辑器中修改知识界面显示开关。",
   "error.invalidRequest": "请求无效：{detail}",
   "error.generic": "操作失败：{detail}",
   "error.file.settingsType": "enabled 必须是布尔值，paths 必须是目录数组",

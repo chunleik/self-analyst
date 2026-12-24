@@ -22,6 +22,7 @@ public class ConfigTools {
             "events.collection.window", "events.collection.afk", "events.collection.title.enabled",
             "agent.summaryRefreshMinutes", "agent.allowAgentTasks", "agent.cacheSummaries",
             "desktop.hideToTray", "desktop.autoOpenWindow", "desktop.autoStartBackend",
+            "desktop.knowledge.enabled",
             "embedding.enabled", "embedding.base-url", "embedding.api-key",
             "embedding.model", "embedding.dimensions", "embedding.send-encoding-format",
             "llm.agent.maxIters", "desktop.summary.maxTimelineLlm",
@@ -39,7 +40,7 @@ public class ConfigTools {
             "可修改的配置键包括：app.language（zh/en/auto，需重启后端生效）；" +
             "llm.api-key、llm.base-url、llm.model、llm.temperature；" +
             "agent.summaryRefreshMinutes、agent.allowAgentTasks、agent.cacheSummaries；" +
-            "desktop.hideToTray、desktop.autoOpenWindow、desktop.autoStartBackend；" +
+            "desktop.hideToTray、desktop.autoOpenWindow、desktop.autoStartBackend、desktop.knowledge.enabled；" +
             "events.collection.window、events.collection.afk、events.collection.title.enabled；" +
             "embedding.enabled、embedding.model、embedding.base-url、embedding.api-key；" +
             "token 用量限制 llm.agent.maxIters、desktop.summary.maxTimelineLlm、" +
@@ -63,9 +64,10 @@ public class ConfigTools {
                 {"agent.cacheSummaries",        eff.getProperty("agent.cacheSummaries",        "true"),  null},
         });
         appendSection(sb, "桌面", new String[][]{
-                {"desktop.hideToTray",       eff.getProperty("desktop.hideToTray",       "true"), null},
-                {"desktop.autoOpenWindow",   eff.getProperty("desktop.autoOpenWindow",   "true"), null},
-                {"desktop.autoStartBackend", eff.getProperty("desktop.autoStartBackend", "true"), null},
+                {"desktop.hideToTray",       eff.getProperty("desktop.hideToTray",       "true"),  null},
+                {"desktop.autoOpenWindow",   eff.getProperty("desktop.autoOpenWindow",   "true"),  null},
+                {"desktop.autoStartBackend", eff.getProperty("desktop.autoStartBackend", "true"),  null},
+                {"desktop.knowledge.enabled", eff.getProperty("desktop.knowledge.enabled", "false"), null},
         });
         appendSection(sb, "采集", new String[][]{
                 {"events.collection.window",  eff.getProperty("events.collection.window",  "true"),  null},

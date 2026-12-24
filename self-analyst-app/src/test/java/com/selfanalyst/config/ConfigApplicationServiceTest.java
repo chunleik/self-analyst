@@ -314,4 +314,46 @@ class ConfigApplicationServiceTest {
         assertFalse(saved.application().containsKey("neo4j"));
         assertFalse(service.effectivePayload().get("configured").toString().contains("neo4j."));
     }
+
+    @Test void desktopKnowledgeUiSavesApplyImmediatelyWithoutRestartAndPreserveOnFailure() throws Exception {
+        var failWrite = new AtomicBoolean();
+        var store = new UserConfigStore(dir) {
+            @Override public void saveRaw(String text) throws IOException {
+                if (failWrite.get()) throw new IOException("disk failure");
+                super.saveRaw(text);
+            }
+        };
+        var service = service(store);
+        var liveEnabled = new AtomicBoolean(service.saved().config().desktopKnowledgeEnabled());
+        var calls = new AtomicInteger();
+        service.attachDesktopUi(config -> {
+            liveEnabled.set(config.desktopKnowledgeEnabled());
+            calls.incrementAndGet();
+        });
+
+        assertFalse(liveEnabled.get());
+        assertFalse(ConfigPolicy.requiresRestart("desktop.knowledge.enabled"));
+
+        var rawResult = service.saveRaw("[desktop]\nknowledge.enabled = true\n");
+        assertEquals(1, calls.get());
+        assertTrue(liveEnabled.get());
+        assertFalse(rawResult.restartRequired().contains("desktop.knowledge.enabled"));
+        assertEquals("true", ((Map<?, ?>) service.effectivePayload().get("running")).get("desktop.knowledge.enabled"));
+
+        var structuredResult = service.update(Map.of("desktop.knowledge.enabled", "false"));
+        assertEquals(2, calls.get());
+        assertFalse(liveEnabled.get());
+        assertFalse(structuredResult.restartRequired().contains("desktop.knowledge.enabled"));
+        assertEquals("false", ((Map<?, ?>) service.effectivePayload().get("running")).get("desktop.knowledge.enabled"));
+
+        String before = store.readRaw();
+        assertThrows(TomlValidationException.class,
+                () -> service.saveRaw("[desktop]\nknowledge.enabled = 'not-a-bool'\n"));
+        failWrite.set(true);
+        assertThrows(IOException.class, () -> service.update(Map.of("desktop.knowledge.enabled", "true")));
+        assertEquals(2, calls.get());
+        assertFalse(liveEnabled.get());
+        assertEquals(before, store.readRaw());
+        assertEquals("false", ((Map<?, ?>) service.effectivePayload().get("running")).get("desktop.knowledge.enabled"));
+    }
 }

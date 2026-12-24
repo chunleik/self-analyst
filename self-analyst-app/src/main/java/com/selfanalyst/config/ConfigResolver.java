@@ -64,6 +64,7 @@ public final class ConfigResolver {
             Map.entry("agent.compaction.keepMessages", "AGENT_COMPACTION_KEEP_MESSAGES"),
             Map.entry("agent.compaction.keepTokens", "AGENT_COMPACTION_KEEP_TOKENS"),
             Map.entry("desktop.summary.maxTimelineLlm", "DESKTOP_SUMMARY_MAX_TIMELINE_LLM"),
+            Map.entry("desktop.knowledge.enabled", "DESKTOP_KNOWLEDGE_ENABLED"),
             Map.entry("llm.budget.mode", "LLM_BUDGET_MODE"),
             Map.entry("llm.budget.dailyTokens", "LLM_BUDGET_DAILY_TOKENS"),
             Map.entry("llm.budget.warnRatio", "LLM_BUDGET_WARN_RATIO"),
@@ -191,6 +192,7 @@ public final class ConfigResolver {
         effective("agent.compaction.keepMessages", String.valueOf(config.agentCompactionKeepMessages()));
         effective("agent.compaction.keepTokens", String.valueOf(config.agentCompactionKeepTokens()));
         effective("desktop.summary.maxTimelineLlm", String.valueOf(config.desktopSummaryMaxTimelineLlm()));
+        effective("desktop.knowledge.enabled", String.valueOf(config.desktopKnowledgeEnabled()));
         effective("llm.budget.mode", String.valueOf(config.budgetMode()));
         effective("llm.budget.dailyTokens", String.valueOf(config.budgetDailyTokens()));
         effective("llm.budget.warnRatio", String.valueOf(config.budgetWarnRatio()));

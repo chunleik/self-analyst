@@ -676,4 +676,27 @@ class DesktopConfigControllerTest {
         }
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void desktopKnowledgeUiConfigSupportsStructuredSaveAndTemplate(@TempDir Path dir) throws Exception {
+        UserConfigStore store = new UserConfigStore(dir);
+        var ctrl = controller(dir, store);
+
+        Map<String, Object> desktop = (Map<String, Object>) ctrl.configPayload().get("desktop");
+        Map<String, Object> field = (Map<String, Object>) desktop.get("knowledgeEnabled");
+        assertEquals("false", field.get("effectiveValue"));
+        assertEquals(false, field.get("restartRequiredOnChange"));
+
+        var enabled = ctrl.applyStructuredSave(Map.of("desktop", Map.of("knowledgeEnabled", true)));
+        assertEquals("true", store.loadUser().getProperty("desktop.knowledge.enabled"));
+        assertFalse(enabled.restartRequired().contains("desktop.knowledge.enabled"));
+
+        var disabled = ctrl.applyStructuredSave(Map.of("desktop", Map.of("knowledge", Map.of("enabled", false))));
+        assertEquals("false", store.loadUser().getProperty("desktop.knowledge.enabled"));
+        assertFalse(disabled.restartRequired().contains("desktop.knowledge.enabled"));
+
+        String template = DesktopConfigController.buildTemplate();
+        assertTrue(template.contains("# knowledge.enabled = false"), template);
+    }
+
 }

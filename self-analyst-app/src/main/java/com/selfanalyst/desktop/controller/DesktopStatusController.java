@@ -50,6 +50,7 @@ public class DesktopStatusController implements AutoCloseable {
     private final String contentMigrationError;
     private final Supplier<String> fileCollectorStatus;
     private volatile Supplier<Map<String, Object>> rawStatusSupplier;
+    private volatile java.util.function.BooleanSupplier knowledgeUiEnabled;
 
     private final AtomicBoolean llmAvailableCache = new AtomicBoolean(false);
     private final AtomicLong llmCacheUpdatedAt = new AtomicLong(0);
@@ -157,7 +158,25 @@ public class DesktopStatusController implements AutoCloseable {
         if (!checked && !checkRunning.get() && !llmChecker.isShutdown())
             llmChecker.execute(this::refreshLlmAvailability);
 
+        Map<String, Object> ui = new LinkedHashMap<>();
+        ui.put("knowledgeEnabled", isKnowledgeUiEnabled());
+        status.put("ui", ui);
+
         return status;
+    }
+
+    public void setKnowledgeUiEnabledSupplier(java.util.function.BooleanSupplier supplier) {
+        this.knowledgeUiEnabled = supplier;
+    }
+
+    private boolean isKnowledgeUiEnabled() {
+        java.util.function.BooleanSupplier supplier = knowledgeUiEnabled;
+        if (supplier == null) return config.desktopKnowledgeEnabled();
+        try {
+            return supplier.getAsBoolean();
+        } catch (RuntimeException ignored) {
+            return config.desktopKnowledgeEnabled();
+        }
     }
 
     public void setRawStatusSupplier(Supplier<Map<String, Object>> rawStatusSupplier) {

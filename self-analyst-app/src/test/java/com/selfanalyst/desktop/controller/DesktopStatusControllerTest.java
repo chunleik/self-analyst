@@ -112,4 +112,26 @@ class DesktopStatusControllerTest {
             controller.close();
         }
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void reportsKnowledgeUiVisibilityDefaultFalseAndTracksLiveSupplier(@TempDir Path dir) {
+        var enabled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        DesktopStatusController controller = new DesktopStatusController(Config.testDefaults(dir), null, null);
+        try {
+            Map<String, Object> defaultUi = (Map<String, Object>) controller.statusPayload().get("ui");
+            assertEquals(false, defaultUi.get("knowledgeEnabled"));
+
+            controller.setKnowledgeUiEnabledSupplier(enabled::get);
+            assertEquals(false, ((Map<String, Object>) controller.statusPayload().get("ui")).get("knowledgeEnabled"));
+
+            enabled.set(true);
+            assertEquals(true, ((Map<String, Object>) controller.statusPayload().get("ui")).get("knowledgeEnabled"));
+
+            enabled.set(false);
+            assertEquals(false, ((Map<String, Object>) controller.statusPayload().get("ui")).get("knowledgeEnabled"));
+        } finally {
+            controller.close();
+        }
+    }
 }

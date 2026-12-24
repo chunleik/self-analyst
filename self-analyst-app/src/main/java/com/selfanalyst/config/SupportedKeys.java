@@ -69,6 +69,7 @@ public final class SupportedKeys {
         put("desktop.autoOpenWindow", "true", KeyType.BOOLEAN);
         put("desktop.autoStartBackend", "true", KeyType.BOOLEAN);
         put("desktop.summary.maxTimelineLlm", "4", KeyType.INTEGER);
+        put("desktop.knowledge.enabled", "false", KeyType.BOOLEAN);
 
         put("events.mode", "embedded", KeyType.STRING);
         put("events.port", "5700", KeyType.INTEGER);
@@ -156,6 +157,7 @@ public final class SupportedKeys {
         describe("desktop.autoOpenWindow", "启动桌面端后是否自动打开主窗口。", "Whether to open the main window automatically at startup.");
         describe("desktop.autoStartBackend", "启动桌面端时是否自动启动后端服务。", "Whether to start the backend service automatically with the desktop app.");
         describe("desktop.summary.maxTimelineLlm", "每次摘要最多使用 LLM 精炼的时间线条目数；0 表示禁用。", "Maximum timeline entries refined by the LLM per summary; 0 disables it.");
+        describe("desktop.knowledge.enabled", "是否在桌面端显示“知识”导航页签；默认隐藏，保存后立即生效，不影响后台本体与 Agent 查询。", "Whether to show the Knowledge navigation tab in the desktop UI; hidden by default, applied immediately without disabling backend ontology or agent queries.");
 
         describe("events.mode", "事件服务运行模式：embedded 或 external。", "Event service mode: embedded or external.");
         describe("events.port", "内嵌事件服务监听端口。", "Listening port for the embedded event service.");

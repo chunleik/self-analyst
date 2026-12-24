@@ -514,4 +514,29 @@ class ConfigTest {
         assertFalse(selected.toString().contains("existing-api-key"));
     }
 
+    @Test
+    void desktopKnowledgeUiDefaultsHiddenAndSupportsTomlAndEnvironment(@TempDir Path dir) throws Exception {
+        assertEquals("false", Config.loadClasspathProps().getProperty("desktop.knowledge.enabled"));
+        assertEquals("false", SupportedKeys.defaults().get("desktop.knowledge.enabled"));
+        assertEquals(TomlSupport.KeyType.BOOLEAN, SupportedKeys.types().get("desktop.knowledge.enabled"));
+        assertFalse(Config.testDefaults(dir).desktopKnowledgeEnabled());
+        assertFalse(Config.load(dir, java.util.Map.of()).desktopKnowledgeEnabled());
+
+        assertTrue(Config.load(dir, java.util.Map.of("DESKTOP_KNOWLEDGE_ENABLED", "true")).desktopKnowledgeEnabled());
+
+        Path file = dir.resolve("config.toml");
+        Files.writeString(file, "[desktop]\nknowledge.enabled = false\n", StandardCharsets.UTF_8);
+        assertFalse(Config.load(dir, java.util.Map.of("DESKTOP_KNOWLEDGE_ENABLED", "true")).desktopKnowledgeEnabled());
+
+        Files.writeString(file, "[desktop]\nknowledge.enabled = true\n", StandardCharsets.UTF_8);
+        assertTrue(Config.load(dir, java.util.Map.of()).desktopKnowledgeEnabled());
+
+        Files.writeString(file, "[desktop.knowledge]\nenabled = true\n", StandardCharsets.UTF_8);
+        assertTrue(Config.load(dir, java.util.Map.of()).desktopKnowledgeEnabled());
+
+        Properties invalid = new Properties();
+        invalid.setProperty("desktop.knowledge.enabled", "yes");
+        assertThrows(IllegalArgumentException.class, () -> ConfigResolver.resolve(invalid, java.util.Map.of()));
+    }
+
 }

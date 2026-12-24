@@ -35,6 +35,8 @@ function cacheDom() {
     chatSendBtn: $("#chat-send-btn"),
     // Chat Tab
     tabChat: $("#tab-chat"),
+    // Knowledge tab
+    knowledgeNavTab: $('[data-tab="knowledge"]'),
     // Files tab
     fileNavTab: $('[data-tab="files"]'),
     tabFiles: $("#tab-files"),
@@ -95,6 +97,7 @@ function initializeLanguage() {
       initialized = true;
       state.dom.errorRetryBtn.removeEventListener("click", initializeLanguage);
       setupEvents();
+      if (typeof syncKnowledgeUiVisibility === "function") syncKnowledgeUiVisibility();
       switchTab("agent");
       loadChatSessions().then(function () { renderChatTab(); });
       loadAll();

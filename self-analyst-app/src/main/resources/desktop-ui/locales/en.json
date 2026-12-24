@@ -487,6 +487,8 @@
   "config.languageCurrent": "Currently active: {language}",
   "config.languageUnsafe": "Fix the TOML first, or edit the language in the text editor.",
   "config.languageRestart": "Restart the application to apply the language. For a standalone backend, restart it and refresh this page.",
+  "config.knowledgeUi": "Show Knowledge tab",
+  "config.knowledgeUnsafe": "Fix the TOML first or edit the Knowledge tab toggle directly in the text editor.",
   "error.invalidRequest": "Invalid request: {detail}",
   "error.generic": "Operation failed: {detail}",
   "error.file.settingsType": "enabled must be a boolean and paths must be an array of folders",

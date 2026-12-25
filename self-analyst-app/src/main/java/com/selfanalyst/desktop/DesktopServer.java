@@ -55,6 +55,8 @@ public class DesktopServer {
     private final com.selfanalyst.observability.ObservabilityService observability;
     private final DesktopObservabilityController observabilityCtrl;
     private com.selfanalyst.ontology.OntologyService ontology;
+    private com.selfanalyst.scheduler.ScheduledTaskService scheduledTasks;
+    private DesktopScheduledTaskController scheduledTaskCtrl;
 
     /**
      * Create and register all desktop API routes.
@@ -191,9 +193,25 @@ public class DesktopServer {
                         config.wikiSummaryPeriodMaxTokens(), config.wikiSummaryOutputTokenReserve()),
                 com.selfanalyst.desktop.service.SummaryRepairChatService.modelSessions(agent), config.effectiveLanguage());
         if (agent != null) agent.setSummaryRepairChatService(repairChat);
+        com.selfanalyst.scheduler.ScheduledTaskStore scheduledTaskStore = null;
+        try {
+            scheduledTaskStore = new com.selfanalyst.scheduler.ScheduledTaskStore(memoryDir);
+            if (agent != null) agent.registerScheduledTaskTools(scheduledTaskStore);
+        } catch (RuntimeException failure) {
+            log.warn("Scheduled task store unavailable: {}", failure.getMessage());
+            scheduledTaskStore = null;
+        }
+        final com.selfanalyst.scheduler.ScheduledTaskStore finalScheduledStore = scheduledTaskStore;
         ChatSessionDeletionCoordinator deletionCoordinator =
                 new ChatSessionDeletionCoordinator(chatSessionStore, agent, config,
-                        repairs == null ? ignored -> { } : repairs::deleteSession);
+                        repairs == null ? ignored -> { } : repairs::deleteSession,
+                        sessionId -> {
+                            if (scheduledTasks != null) {
+                                scheduledTasks.onSessionDeleted(sessionId);
+                            } else if (finalScheduledStore != null) {
+                                finalScheduledStore.pauseAndUnbindSession(sessionId, java.time.Instant.now());
+                            }
+                        });
         try {
             deletionCoordinator.recoverPendingDeletions();
         } catch (RuntimeException recoveryFailure) {
@@ -301,6 +319,13 @@ public class DesktopServer {
                 chatSessionStore, chatSummaryService, agent, config, memoryExtractionService,
                 deletionCoordinator);
         this.chatSessionCtrl.setSummaryRepairChatService(repairChat);
+
+        if (finalScheduledStore != null) {
+            this.scheduledTasks = new com.selfanalyst.scheduler.ScheduledTaskService(
+                    finalScheduledStore, chatSessionStore, agent, integrations);
+            this.scheduledTasks.start();
+        }
+        this.scheduledTaskCtrl = new DesktopScheduledTaskController(this.scheduledTasks);
     }
 
     /**
@@ -402,6 +427,9 @@ public class DesktopServer {
         app.post("/desktop/tasks/{id}/archive", taskCtrl::archiveTask);
         app.delete("/desktop/tasks/{id}", taskCtrl::deleteTask);
 
+        // ── Scheduled Tasks ──────────────────────────────────
+        scheduledTaskCtrl.register(app);
+
         // ── Chat sessions CRUD ───────────────────────────────
         app.get   ("/desktop/chat/sessions",                      chatSessionCtrl::listSessions);
         app.post  ("/desktop/chat/sessions",                      chatSessionCtrl::createSession);
@@ -446,6 +474,7 @@ public class DesktopServer {
     }
 
     public void shutdown() {
+        stopScheduledTasks();
         observability.close();
         mcpMailManagement.close();
         integrations.close();
@@ -458,6 +487,10 @@ public class DesktopServer {
         } finally {
             chatSessionStore.close();
         }
+    }
+
+    public void stopScheduledTasks() {
+        if (scheduledTasks != null) scheduledTasks.close();
     }
 
     public void closeOntology() {

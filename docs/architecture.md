@@ -349,3 +349,11 @@ DesktopServer 创建本体服务，注册 `/desktop/ontology` 的受认证 API �
 管理视图分别决定允许申请草稿/发送，默认关闭；保存 SMTP 授权码不等于开启发送。应用内调用走聊天审批，本机客户端的待审草稿/发送在配置弹窗的“连接与工具”视图通过受管桌面审批。请求的发件账号、收件人、主题和完整正文规范化成不可变载荷，逐次批准不可复用，服务端写入前重新校验当前授权；仅持有客户端令牌不能写入。
 
 `MailWriteService` 和 `AngusMailWriteTransport` 与既有只读路径分开，使用有界纯文本和有限执行时间。草稿需要服务商返回唯一且在授权范围内的 `\Drafts`，只执行一次 IMAP APPEND；发信走服务商固定 SMTPS 端点，使用独立授权码且不自动追加 Sent。TLS 继续校验证书链与名称。失败、不确定后果或超时不自动重试；SMTP 接收仅能证明提交被服务端接收，不能证明送达。合成测试不能替代真实邮箱、Windows 凭据库、原生分发或具体的同机客户端互操作验收。用户说明见[连接指南](integrations.md)、[邮箱指南](mail-integration.md)和[隐私说明](../PRIVACY.md)。
+
+## 12. 会话内定时任务
+
+`self-analyst-app` 的 `com.selfanalyst.scheduler` 提供独立于人工待办清单 `TaskStore` 的受管定时任务能力。任务定义、会话变更提案与运行账本持久化于独立的 `{memoryDir}/scheduled-tasks.db`（WAL、`synchronous=FULL`、外键、schema 版本 2，支持从 v1 无损增量迁移），包含任务总数、变更提案总数、字段长度、预授权工具数与单任务最近 100 条运行历史裁剪上限，并通过 `(task_id, scheduled_for)` 唯一索引保证重启幂等防重。
+
+Agent 通过 `ScheduledTaskTools` 暴露 `propose_scheduled_task`（新建 `DRAFT` 草稿）、`propose_scheduled_task_update`（修改/暂停/恢复 `UPDATE` 提案）、`propose_scheduled_task_delete`（删除 `DELETE` 提案）与只读 `list_scheduled_tasks`；归属由运行上下文注入，含邮箱来源的会话由 `MailNativeToolGuard` 拒绝全部提案工具，定时运行本身也不暴露任何提案工具。所有新建、修改与删除提案均须在受管桌面 UI 的会话内确认卡片（兼容增强消息面与原生 fallback）中经用户显式确认后才生效。会话页右侧上下文面板展示全部定时任务摘要（名称、状态、触发规则与下次运行时间）并提供「查看」按钮以打开只读详情与运行历史弹窗（取消聊天区顶栏按钮及独立的新建/编辑/删除按钮）。调度器基于任务本地时区支持 `once`、`daily`、`weekdays`、`weekly`、`monthly` 与 5 段 `cron`，默认采用 2 小时窗口的 `catch_up_once` 有界单次补跑（可按任务切换为 `skip`）。
+
+定时运行复用 `SelfAnalystAgent` 应用级独占聊天门与单轮模型租约：用户交互聊天优先，门被占用时按有限宽限期退让重试，超时记为 `SKIPPED_BUSY`；同时遵守日 token 预算、模型可用性与 ChatGPT 配额暂停门，不做隐式自动重试。推理期间使用临时隔离的 `AgentState` 与受隐私策略约束的本地只读工具集，禁止写操作原生工具与邮箱读写；若任务在受管 UI 显式勾选了已批准外部 MCP 工具，则通过 `McpManager.snapshotScheduled` 绑定 `(sourceId, toolName, definitionDigest, approvedConfigRevision)` 与单次调用上限，每次调用前重验定义与配置未变更，失效即 fail closed。运行成功后将规范化触发与回复轮次原子交付到绑定会话（或新建独立会话）并同步追加到已存在的目标会话 `AgentState`，便于后续直接追问。删除绑定会话由 `ChatSessionDeletionCoordinator` 自动暂停并解绑关联任务；`AppSession.saveAndShutdown()` 在关闭 Agent 与存储前先停止调度并取消在途定时运行。

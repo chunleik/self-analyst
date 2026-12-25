@@ -12,7 +12,7 @@ import java.util.function.Supplier;
 /** Explicit local policy, deliberately independent of tools' self-declared readOnly annotations. */
 final class MailNativeToolGuard implements AgentTool {
     private static final Set<String> LOCAL_READS = Set.of("queryWiki", "wikiStatus", "findMemory", "getConfig",
-            "searchFiles", "listRecentFiles", "getFileMetadata", "fileCollectionStatus");
+            "searchFiles", "listRecentFiles", "getFileMetadata", "fileCollectionStatus", "list_scheduled_tasks");
     private static final Set<String> CONFIRMED_WRITES = Set.of("correctMemory", "setConfigValue");
     private final AgentTool delegate;
     private final Supplier<MailSessionPolicy> policy;

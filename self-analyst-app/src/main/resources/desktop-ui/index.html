@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="config-layout.css">
 <link rel="stylesheet" href="privacy-settings.css">
 <link rel="stylesheet" href="titlebar-help.css">
+<link rel="stylesheet" href="scheduled-tasks.css">
 </head>
 <body>
 <script>if (window.__SELF_ANALYST_DESKTOP__ && window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function') document.documentElement.classList.add('native-desktop');</script>
@@ -143,6 +144,7 @@
         <div class="chat-workspace-header">
           <span id="chat-session-title" class="chat-session-title" data-i18n="chat.selectOrCreate">选择或创建会话</span>
         </div>
+        <div id="scheduled-task-running-banner" class="scheduled-running-banner" role="status" aria-live="polite" hidden></div>
         <details id="chat-document-history" class="chat-document-history">
           <summary data-i18n="document.title">会话文档</summary>
           <div id="chat-document-list" aria-live="polite"></div>
@@ -190,6 +192,13 @@
           <h4 data-i18n="chat.ctxContext">上下文</h4>
           <label class="chat-context-toggle"><input type="checkbox" data-toggle="currentStatus" checked> <span data-i18n="chat.ctxCurrentStatus">当前状态</span></label>
           <label class="chat-context-toggle"><input type="checkbox" data-toggle="futureTasks" checked> <span data-i18n="chat.ctxFutureTasks">未来任务</span></label>
+        </div>
+        <div id="chat-scheduled-tasks" class="chat-context-section">
+          <div class="chat-scheduled-section-header">
+            <h4 data-i18n="scheduled.title">定时任务</h4>
+            <button id="scheduled-tasks-view-btn" type="button" class="btn btn-sm btn-outline scheduled-view-btn" data-i18n="scheduled.view">查看</button>
+          </div>
+          <div id="chat-scheduled-tasks-list" class="chat-context-content" data-i18n="scheduled.sidebarEmpty">暂无定时任务</div>
         </div>
       </aside>
     </div>
@@ -276,6 +285,20 @@
   </div>
 </div>
 
+<!-- ======== SCHEDULED TASKS MODAL ======== -->
+<div id="scheduled-tasks-modal" class="config-modal hidden" role="dialog" aria-modal="true" aria-labelledby="scheduled-tasks-modal-title">
+  <div class="config-modal-overlay"></div>
+  <div class="config-modal-panel scheduled-modal-panel">
+    <div class="config-modal-header">
+      <h3 id="scheduled-tasks-modal-title" data-i18n="scheduled.title">定时任务</h3>
+      <button id="scheduled-tasks-close-btn" class="btn btn-icon" type="button" title="关闭" data-i18n-title="action.close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div id="scheduled-tasks-modal-body" class="scheduled-modal-body" aria-live="polite"></div>
+  </div>
+</div>
+
 <!-- ======== GLOBAL OVERLAYS ======== -->
 <div id="error-overlay" class="overlay hidden">
   <div class="overlay-content">
@@ -299,6 +322,7 @@
 <script src="session-delete-dialog.js"></script>
 <script src="chat.js"></script>
 <script src="documents.js"></script>
+<script src="scheduled-tasks.js"></script>
 <script src="summary-repair.js"></script>
 <script src="chat-drawer.js"></script>
 <script src="config.js"></script>

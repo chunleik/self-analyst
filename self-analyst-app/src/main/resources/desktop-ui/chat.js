@@ -680,6 +680,7 @@ function renderChatTab() {
   renderChatContextPanel();
   updateChatInputState();
   if (typeof refreshChatDocuments === "function") refreshChatDocuments();
+  if (typeof mountScheduledTaskCards === "function") mountScheduledTaskCards();
   if (typeof refreshSummaryRepair === "function") refreshSummaryRepair();
 }
 
@@ -709,8 +710,12 @@ function renderChatSessionList() {
       preview = (lastMsg.content || "").substring(0, 40);
       if (lastMsg.content && lastMsg.content.length > 40) preview += "...";
     }
+    var hasScheduledUnread = Array.isArray(state.scheduledUnreadSessions)
+      && state.scheduledUnreadSessions.indexOf(s.id) >= 0;
     html += '<div class="chat-session-item' + (active ? " active" : "") + '" data-sid="' + s.id + '">' +
-      '<div class="session-title">' + escHtml(s.title) + '</div>' +
+      '<div class="session-title">' + escHtml(s.title)
+      + (hasScheduledUnread ? '<span class="session-scheduled-dot" title="' + escHtml(t("scheduled.unreadBadge")) + '"></span>' : "")
+      + '</div>' +
       (preview ? '<div class="session-preview">' + escHtml(preview) + '</div>' : "") +
       '<div class="session-time">' + formatRelativeTime(s.updatedAt) + '</div>' +
       '<button class="session-delete-btn" data-action="delete-session" title="' + escHtml(t("chat.deleteSessionTitle")) + '">' +
@@ -748,6 +753,7 @@ function renderChatSessionList() {
       var sid = item.dataset.sid;
       if (typeof preserveRepairComposer === "function") preserveRepairComposer();
       state.activeChatSessionId = sid;
+      if (typeof markScheduledSessionRead === "function") markScheduledSessionRead(sid);
       api.setActiveSession(sid).catch(function () { /* best-effort pointer */ });
       var selected = getActiveChatSession();
       renderChatTab();
@@ -839,11 +845,13 @@ function renderLegacyChatThread() {
       html += '</div>';
     }
     if (typeof documentSlotHtml === "function") html += documentSlotHtml(session, i);
+    if (typeof scheduledTaskSlotHtml === "function") html += scheduledTaskSlotHtml(session, i);
     if (typeof summaryRepairSlotHtml === "function") html += summaryRepairSlotHtml(session, i);
     html += '</div>';
   }
   thread.innerHTML = html;
   if (typeof mountChatDocuments === "function") mountChatDocuments();
+  if (typeof mountScheduledTaskCards === "function") mountScheduledTaskCards();
   if (typeof mountSummaryRepair === "function") mountSummaryRepair();
   thread.scrollTop = thread.scrollHeight;
 

@@ -147,6 +147,7 @@ function switchTab(tab) {
     // ensureActiveChatSession may create a session asynchronously; re-render
     // once it resolves so a freshly created session shows up (SPEC-CSP-FE-002).
     ensureActiveChatSession().then(renderChatTab).catch(function () {});
+    if (typeof refreshScheduledTasks === "function") refreshScheduledTasks();
     renderChatTab();
     setTimeout(function () {
       focusChatComposer();
@@ -365,6 +366,10 @@ function startAutoRefresh() {
 
 function refreshVisiblePage() {
   if (document.hidden) return;
+    if (state.tab === "chat") {
+      if (typeof refreshScheduledTasks === "function") refreshScheduledTasks();
+      return;
+    }
     if (state.tab === "files") {
       api.getStatus().catch(function () { return state.status; }).then(function (status) {
         state.status = status || state.status;

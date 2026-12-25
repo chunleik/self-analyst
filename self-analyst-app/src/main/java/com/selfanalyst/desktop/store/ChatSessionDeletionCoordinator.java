@@ -24,24 +24,38 @@ public final class ChatSessionDeletionCoordinator {
     private final ChatSessionStore store;
     private final DeletionExecutor executor;
     private final java.util.function.Consumer<String> repairDeletion;
+    private final java.util.function.Consumer<String> scheduledTaskCleanup;
 
     public ChatSessionDeletionCoordinator(
             ChatSessionStore store, SelfAnalystAgent agent, Config config) {
-        this(store, defaultExecutor(agent, config), ignored -> {});
+        this(store, defaultExecutor(agent, config), ignored -> {}, ignored -> {});
     }
 
     public ChatSessionDeletionCoordinator(ChatSessionStore store, SelfAnalystAgent agent,
             Config config, java.util.function.Consumer<String> repairDeletion) {
-        this(store, defaultExecutor(agent, config), repairDeletion);
+        this(store, defaultExecutor(agent, config), repairDeletion, ignored -> {});
+    }
+
+    public ChatSessionDeletionCoordinator(ChatSessionStore store, SelfAnalystAgent agent,
+            Config config, java.util.function.Consumer<String> repairDeletion,
+            java.util.function.Consumer<String> scheduledTaskCleanup) {
+        this(store, defaultExecutor(agent, config), repairDeletion, scheduledTaskCleanup);
     }
 
     ChatSessionDeletionCoordinator(ChatSessionStore store, DeletionExecutor executor) {
-        this(store, executor, ignored -> {});
+        this(store, executor, ignored -> {}, ignored -> {});
     }
 
     ChatSessionDeletionCoordinator(ChatSessionStore store, DeletionExecutor executor,
             java.util.function.Consumer<String> repairDeletion) {
+        this(store, executor, repairDeletion, ignored -> {});
+    }
+
+    ChatSessionDeletionCoordinator(ChatSessionStore store, DeletionExecutor executor,
+            java.util.function.Consumer<String> repairDeletion,
+            java.util.function.Consumer<String> scheduledTaskCleanup) {
         this.repairDeletion = Objects.requireNonNull(repairDeletion);
+        this.scheduledTaskCleanup = Objects.requireNonNull(scheduledTaskCleanup);
         this.store = Objects.requireNonNull(store, "store");
         this.executor = Objects.requireNonNull(executor, "executor");
     }
@@ -94,6 +108,7 @@ public final class ChatSessionDeletionCoordinator {
                     // while the visible session still exists.
                     synchronized (store) {
                         repairDeletion.accept(sessionId);
+                        scheduledTaskCleanup.accept(sessionId);
                         return store.deletePendingTranscript(sessionId);
                     }
                 });

@@ -167,6 +167,34 @@ class ChatSessionDeletionCoordinatorTest {
         }
     }
 
+    @Test
+    void deletingSessionInvokesScheduledTaskCleanupHook(@TempDir Path tempDir) {
+        Config config = Config.testDefaults(tempDir);
+        try (ChatSessionStore store = new ChatSessionStore(config.memoryDir());
+             var scheduledStore = new com.selfanalyst.scheduler.ScheduledTaskStore(config.memoryDir())) {
+            var session = store.create(new ChatSessionStore.CreateRequest());
+            var spec = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()
+                    .put("hour", 15).put("minute", 5);
+            var now = java.time.Instant.parse("2026-12-24T06:00:00Z");
+            var task = scheduledStore.createTask("A股总结", "总结今日A股",
+                    com.selfanalyst.scheduler.ScheduledTaskModels.TaskStatus.ENABLED,
+                    com.selfanalyst.scheduler.ScheduledTaskModels.ScheduleKind.WEEKDAYS,
+                    spec, "Asia/Shanghai",
+                    com.selfanalyst.scheduler.ScheduledTaskModels.MisfirePolicy.CATCH_UP_ONCE, 120,
+                    com.selfanalyst.scheduler.ScheduledTaskModels.DeliveryMode.BOUND_SESSION,
+                    session.id, session.id, "a".repeat(12), java.util.List.of(),
+                    now.plusSeconds(3600), now);
+            var coordinator = new ChatSessionDeletionCoordinator(store, null, config,
+                    ignored -> {}, id -> scheduledStore.pauseAndUnbindSession(id, now.plusSeconds(10)));
+            var result = coordinator.delete(session.id);
+            assertTrue(result.deleted());
+            var updated = scheduledStore.getTask(task.id()).orElseThrow();
+            org.junit.jupiter.api.Assertions.assertEquals(
+                    com.selfanalyst.scheduler.ScheduledTaskModels.TaskStatus.PAUSED, updated.status());
+            assertNull(updated.targetSessionId());
+        }
+    }
+
     private static void persistAgentState(Path memoryDir, String sessionId) {
         JsonFileAgentStateStore store = new JsonFileAgentStateStore(stateRoot(memoryDir));
         try {

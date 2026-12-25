@@ -97,6 +97,7 @@ function initializeLanguage() {
       initialized = true;
       state.dom.errorRetryBtn.removeEventListener("click", initializeLanguage);
       setupEvents();
+      if (typeof initScheduledTasksUi === "function") initScheduledTasksUi();
       if (typeof syncKnowledgeUiVisibility === "function") syncKnowledgeUiVisibility();
       switchTab("agent");
       loadChatSessions().then(function () { renderChatTab(); });

@@ -434,6 +434,11 @@ public class SelfAnalystAgent implements AutoCloseable {
         registerNativeTools(documents);
     }
 
+    public void registerScheduledTaskTools(com.selfanalyst.scheduler.ScheduledTaskStore store) {
+        var scheduledTools = new com.selfanalyst.scheduler.ScheduledTaskTools(store);
+        registerNativeTools(scheduledTools);
+    }
+
     public Mono<String> chat(
             String sessionId,
             String userMessageId,
@@ -559,7 +564,10 @@ public class SelfAnalystAgent implements AutoCloseable {
                 RuntimeContext.Builder contextBuilder = RuntimeContext.builder()
                         .userId(DESKTOP_USER_ID)
                         .sessionId(sessionId)
-                        .put(com.selfanalyst.document.DocumentExecution.class, documentExecution);
+                        .put(com.selfanalyst.document.DocumentExecution.class, documentExecution)
+                        .put(com.selfanalyst.scheduler.ScheduledTaskExecution.class,
+                                new com.selfanalyst.scheduler.ScheduledTaskExecution(
+                                        sessionId, userMessageId, turn.managedDesktop()));
                 if (integrationTurn.get() != null) contextBuilder.put(AgentIntegrationGateway.TurnContext.class, integrationTurn.get());
                 if (turn.contextSnapshot() != null) {
                     contextBuilder.put(ConversationContextMiddleware.DesktopTurnContext.class,
@@ -988,6 +996,255 @@ public class SelfAnalystAgent implements AutoCloseable {
     public static final class EmptyAgentResponseException extends IllegalStateException {
         public EmptyAgentResponseException() {
             super("Model returned no text");
+        }
+    }
+
+    private static final Set<String> SCHEDULED_LOCAL_READ_TOOLS = Set.of(
+            "listBuckets", "queryEvents", "executeAQL", "getServerInfo", "getSettings",
+            "queryWiki", "wikiStatus", "semanticSearchWiki",
+            "searchFiles", "listRecentFiles", "getFileMetadata", "fileCollectionStatus",
+            "searchOntology", "inspectOntology",
+            "findMemory", "list_scheduled_tasks");
+
+    public enum ScheduledOutcomeKind {
+        SUCCEEDED, BUSY, SKIPPED_BUDGET, SKIPPED_QUOTA, SKIPPED_LLM_UNAVAILABLE,
+        SKIPPED_AUTH_REVOKED, CANCELLED, FAILED
+    }
+
+    public record ScheduledRunRequest(
+            String taskId,
+            String runId,
+            String prompt,
+            List<AgentIntegrationGateway.ScheduledToolGrant> mcpGrants,
+            Duration timeout,
+            AtomicBoolean cancelledFlag,
+            Consumer<Runnable> cancelHandleRegistrar) {
+        public ScheduledRunRequest {
+            mcpGrants = mcpGrants == null ? List.of() : List.copyOf(mcpGrants);
+            timeout = timeout == null ? Duration.ofSeconds(180) : timeout;
+            cancelledFlag = cancelledFlag == null ? new AtomicBoolean() : cancelledFlag;
+            cancelHandleRegistrar = cancelHandleRegistrar == null ? ignored -> {} : cancelHandleRegistrar;
+        }
+    }
+
+    public record DeliveredScheduledTurn(
+            String sessionId, String userMessageId, String userText, String assistantText) {}
+
+    public record ScheduledRunOutcome(
+            ScheduledOutcomeKind kind, String replyText, String errorCode, String errorMessage,
+            DeliveredScheduledTurn delivered) {
+        public static ScheduledRunOutcome busy() {
+            return new ScheduledRunOutcome(ScheduledOutcomeKind.BUSY, null, "agent_busy", "Agent is busy", null);
+        }
+        public static ScheduledRunOutcome skipped(ScheduledOutcomeKind kind, String code, String msg) {
+            return new ScheduledRunOutcome(kind, null, code, msg, null);
+        }
+        public static ScheduledRunOutcome cancelled() {
+            return new ScheduledRunOutcome(ScheduledOutcomeKind.CANCELLED, null, "cancelled", "Cancelled", null);
+        }
+        public static ScheduledRunOutcome failed(String code, String msg) {
+            return new ScheduledRunOutcome(ScheduledOutcomeKind.FAILED, null, code, msg, null);
+        }
+        public static ScheduledRunOutcome succeeded(String reply, DeliveredScheduledTurn delivered) {
+            return new ScheduledRunOutcome(ScheduledOutcomeKind.SUCCEEDED, reply, null, null, delivered);
+        }
+    }
+
+    /**
+     * Executes one isolated scheduled task run under the shared application chat gate (SPEC-AGT-SCH-001).
+     * Non-blocking on gate contention: returns {@link ScheduledOutcomeKind#BUSY} immediately so the
+     * scheduler can yield to interactive chat.
+     */
+    public ScheduledRunOutcome executeScheduledRun(
+            ScheduledRunRequest request,
+            java.util.function.Function<String, DeliveredScheduledTurn> onSuccessWhileHoldingGate) {
+        Objects.requireNonNull(request, "request");
+        if (closed.get()) return ScheduledRunOutcome.cancelled();
+        if (request.cancelledFlag().get()) return ScheduledRunOutcome.cancelled();
+        if (!chatRunning.compareAndSet(false, true)) {
+            return ScheduledRunOutcome.busy();
+        }
+        LlmRuntimeManager<AgentRuntime>.Lease lease = null;
+        AgentIntegrationGateway gateway = integrationGateway;
+        AgentIntegrationGateway.TurnContext turnContext = null;
+        Path tempStateDir = null;
+        AgentStateStore ephemeralStore = null;
+        ReActAgent ephemeralAgent = null;
+        try {
+            lease = runtimes.acquire();
+            LlmSettings settings = lease.settings();
+            if (usageMeter != null && usageMeter.isBlocked()) {
+                return ScheduledRunOutcome.skipped(ScheduledOutcomeKind.SKIPPED_BUDGET,
+                        "budget_blocked", budgetBlockedMessage());
+            }
+            if (settings.usesChatGpt() && !chatGptGate.available(settings.chatgptAccount())) {
+                return ScheduledRunOutcome.skipped(ScheduledOutcomeKind.SKIPPED_QUOTA,
+                        "chatgpt_quota_paused", "ChatGPT quota paused");
+            }
+            if (!connectionAvailable(settings)) {
+                return ScheduledRunOutcome.skipped(ScheduledOutcomeKind.SKIPPED_LLM_UNAVAILABLE,
+                        "llm_unavailable", "LLM unavailable");
+            }
+            if (request.cancelledFlag().get()) return ScheduledRunOutcome.cancelled();
+
+            String ephemeralSessionId = "sched_" + request.runId();
+            turnContext = new AgentIntegrationGateway.TurnContext(
+                    ephemeralSessionId, request.runId(), true,
+                    com.selfanalyst.integrations.policy.ModelRecipient.from(settings));
+
+            List<io.agentscope.core.tool.AgentTool> mcpTools = List.of();
+            if (!request.mcpGrants().isEmpty()) {
+                if (gateway == null) {
+                    return ScheduledRunOutcome.skipped(ScheduledOutcomeKind.SKIPPED_AUTH_REVOKED,
+                            "scheduled_mcp_revoked", "MCP integration gateway unavailable");
+                }
+                try {
+                    mcpTools = gateway.snapshotScheduled(turnContext, request.mcpGrants());
+                } catch (SecurityException revoked) {
+                    return ScheduledRunOutcome.skipped(ScheduledOutcomeKind.SKIPPED_AUTH_REVOKED,
+                            "scheduled_mcp_revoked", Objects.toString(revoked.getMessage(), "scheduled_mcp_revoked"));
+                }
+            }
+
+            Toolkit isolatedToolkit = new Toolkit(ToolkitConfig.builder().parallel(false).build());
+            for (String name : toolkit.getToolNames()) {
+                if (SCHEDULED_LOCAL_READ_TOOLS.contains(name)) {
+                    isolatedToolkit.registerAgentTool(toolkit.getTool(name));
+                }
+            }
+            for (var mcpTool : mcpTools) {
+                isolatedToolkit.registerAgentTool(mcpTool);
+            }
+
+            tempStateDir = Files.createTempDirectory("selfanalyst-sched-" + request.runId() + "-");
+            ephemeralStore = new JsonFileAgentStateStore(tempStateDir);
+            Model scheduledModel = AgentObservability.model(
+                    lease.resource().chat(), () -> observability, "model.generation");
+            ephemeralAgent = ReActAgent.builder()
+                    .name("SelfAnalyst")
+                    .sysPrompt(buildSystemPrompt())
+                    .model(scheduledModel)
+                    .toolkit(isolatedToolkit)
+                    .middlewares(List.of(
+                            new ConversationContextMiddleware(),
+                            new DynamicMemoryContextMiddleware(
+                                    lang, () -> memory.profile().buildContextSummary()),
+                            new PlanMiddleware(usageMeter, () -> observability)))
+                    .stateStore(ephemeralStore)
+                    .defaultSessionId(ephemeralSessionId)
+                    .maxIters(startupConfig.agentMaxIters())
+                    .modelExecutionConfig(ExecutionConfig.builder()
+                            .timeout(Duration.ofSeconds(45))
+                            .maxAttempts(1)
+                            .build())
+                    .build();
+
+            RuntimeContext context = RuntimeContext.builder()
+                    .userId(DESKTOP_USER_ID)
+                    .sessionId(ephemeralSessionId)
+                    .put(AgentIntegrationGateway.TurnContext.class, turnContext)
+                    .build();
+            Msg inputMsg = Msg.builder()
+                    .name("user")
+                    .role(MsgRole.USER)
+                    .textContent(request.prompt())
+                    .build();
+
+            var run = ephemeralAgent.prepareRun(List.of(inputMsg), context);
+            request.cancelHandleRegistrar().accept(() -> run.interrupt(Msg.builder()
+                    .name("user").role(MsgRole.USER).textContent("定时任务已取消").build()));
+            if (request.cancelledFlag().get()) {
+                run.interrupt(Msg.builder().name("user").role(MsgRole.USER).textContent("定时任务已取消").build());
+                return ScheduledRunOutcome.cancelled();
+            }
+
+            StringBuilder streamed = new StringBuilder();
+            AtomicReference<String> terminal = new AtomicReference<>();
+            run.stream()
+                    .timeout(request.timeout())
+                    .doOnNext(event -> {
+                        if (event instanceof TextBlockDeltaEvent delta && delta.getDelta() != null) {
+                            streamed.append(delta.getDelta());
+                        } else if (event instanceof AgentResultEvent result && result.getResult() != null) {
+                            String txt = result.getResult().getTextContent();
+                            if (txt != null && !txt.isBlank()) terminal.set(txt);
+                        }
+                    })
+                    .blockLast(request.timeout().plusSeconds(5));
+
+            if (request.cancelledFlag().get()) {
+                return ScheduledRunOutcome.cancelled();
+            }
+            String reply = canonicalResponseText(terminal.get(), streamed.toString());
+            DeliveredScheduledTurn delivered = onSuccessWhileHoldingGate != null
+                    ? onSuccessWhileHoldingGate.apply(reply)
+                    : null;
+            if (delivered != null && delivered.sessionId() != null
+                    && DESKTOP_SESSION_ID.matcher(delivered.sessionId()).matches()) {
+                appendDeliveredTurnToExistingAgentStateLocked(delivered);
+            }
+            return ScheduledRunOutcome.succeeded(reply, delivered);
+        } catch (Exception failure) {
+            if (request.cancelledFlag().get() || failure instanceof ChatCancelledException) {
+                return ScheduledRunOutcome.cancelled();
+            }
+            if (failure instanceof SecurityException sec) {
+                return ScheduledRunOutcome.skipped(ScheduledOutcomeKind.SKIPPED_AUTH_REVOKED,
+                        "scheduled_mcp_revoked", Objects.toString(sec.getMessage(), "scheduled_mcp_revoked"));
+            }
+            String msg = safeModelFailure(failure).getMessage();
+            return ScheduledRunOutcome.failed("scheduled_run_failed", msg);
+        } finally {
+            if (gateway != null && turnContext != null) {
+                try { gateway.endTurn(turnContext); } catch (RuntimeException ignored) {}
+            }
+            if (ephemeralAgent != null) {
+                try { ephemeralAgent.close(); } catch (RuntimeException ignored) {}
+            }
+            if (ephemeralStore != null) {
+                try { ephemeralStore.close(); } catch (RuntimeException ignored) {}
+            }
+            if (tempStateDir != null) {
+                deleteDirectoryQuietly(tempStateDir);
+            }
+            try { if (lease != null) lease.close(); }
+            finally { chatRunning.set(false); }
+        }
+    }
+
+    private void appendDeliveredTurnToExistingAgentStateLocked(DeliveredScheduledTurn delivered) {
+        try {
+            if (!agentStateStore.exists(DESKTOP_USER_ID, delivered.sessionId())) {
+                return;
+            }
+            AgentState state = agent.getAgentState(DESKTOP_USER_ID, delivered.sessionId());
+            Msg.Builder userBuilder = Msg.builder()
+                    .name("user")
+                    .role(MsgRole.USER)
+                    .textContent(delivered.userText());
+            if (delivered.userMessageId() != null && DESKTOP_MESSAGE_ID.matcher(delivered.userMessageId()).matches()) {
+                userBuilder.id(delivered.userMessageId());
+            }
+            state.contextMutable().add(userBuilder.build());
+            state.contextMutable().add(Msg.builder()
+                    .name("assistant")
+                    .role(MsgRole.ASSISTANT)
+                    .textContent(delivered.assistantText())
+                    .build());
+            agent.saveAgentState(DESKTOP_USER_ID, delivered.sessionId());
+            agent.clearStateCache(DESKTOP_USER_ID, delivered.sessionId());
+        } catch (RuntimeException failure) {
+            log.warn("Failed to sync delivered scheduled turn into existing AgentState for {}: {}",
+                    delivered.sessionId(), failure.getMessage());
+        }
+    }
+
+    private static void deleteDirectoryQuietly(Path dir) {
+        try (var walk = Files.walk(dir)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                try { Files.deleteIfExists(path); } catch (IOException ignored) {}
+            });
+        } catch (IOException ignored) {
         }
     }
 

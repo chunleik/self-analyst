@@ -517,6 +517,130 @@ public final class McpManager implements AgentIntegrationGateway, AutoCloseable 
             throw failure;
         }
     }
+    @Override public List<PreAuthorizableTool> preAuthorizableMcpTools() {
+        checkOpen();
+        IntegrationConfig config = config();
+        var result = new ArrayList<PreAuthorizableTool>();
+        for (Catalog catalog : List.copyOf(catalogs.values())) {
+            final Connection current;
+            try { current = connection(config, catalog.connection().id()); }
+            catch (NoSuchElementException removed) { continue; }
+            if (!current.enabled() || !catalog.open() || !current.stamp().equals(catalog.connection().stamp())) continue;
+            for (var tool : catalog.tools()) {
+                if (approved(config, current.id(), tool)) {
+                    result.add(new PreAuthorizableTool(
+                            current.id(), tool.name(), Objects.toString(tool.description(), ""),
+                            digest(tool), config.revision()));
+                }
+            }
+        }
+        result.sort(Comparator.comparing(PreAuthorizableTool::sourceId).thenComparing(PreAuthorizableTool::toolName));
+        return List.copyOf(result);
+    }
+
+    @Override public boolean validateScheduledGrants(List<ScheduledToolGrant> grants) {
+        if (grants == null || grants.isEmpty()) return true;
+        checkOpen();
+        IntegrationConfig config = config();
+        for (var grant : grants) {
+            if (grant == null || grant.approvedConfigRevision() != config.revision()) return false;
+            Catalog catalog = currentCatalog(grant.sourceId());
+            if (catalog == null) return false;
+            Connection current;
+            try { current = connection(config, grant.sourceId()); }
+            catch (NoSuchElementException removed) { return false; }
+            if (!current.enabled() || !catalog.open() || !current.stamp().equals(catalog.connection().stamp())) return false;
+            boolean matched = catalog.tools().stream().anyMatch(t ->
+                    t.name().equals(grant.toolName())
+                            && digest(t).equals(grant.definitionDigest())
+                            && approved(config, current.id(), t));
+            if (!matched) return false;
+        }
+        return true;
+    }
+
+    @Override public List<AgentTool> snapshotScheduled(TurnContext turn, List<ScheduledToolGrant> grants) {
+        checkOpen();
+        turns.put(turn.sessionId(), turn);
+        cancellations.computeIfAbsent(turn.sessionId(), ignored -> new MailCancellation());
+        if (!turn.managedDesktop()) return List.of();
+        if (grants == null || grants.isEmpty()) return List.of();
+        // Fail closed if the session is ever marked with mail provenance (SPEC-MCP-006 / SPEC-MCP-009).
+        if (policy != null && turn.sessionId() != null && turn.sessionId().matches("^[a-f0-9]{32}$")
+                && policy.containsMail(turn.sessionId())) {
+            throw new SecurityException("scheduled_mcp_mail_forbidden");
+        }
+        IntegrationConfig config = config();
+        var result = new ArrayList<AgentTool>();
+        Set<String> seen = new HashSet<>();
+        for (var grant : grants) {
+            if (grant == null || grant.approvedConfigRevision() != config.revision()
+                    || grant.maxCallsPerRun() < 1) {
+                throw new SecurityException("scheduled_mcp_revoked");
+            }
+            Catalog catalog = currentCatalog(grant.sourceId());
+            if (catalog == null) throw new SecurityException("scheduled_mcp_revoked");
+            Connection current;
+            try { current = connection(config, grant.sourceId()); }
+            catch (NoSuchElementException removed) { throw new SecurityException("scheduled_mcp_revoked"); }
+            if (!current.enabled() || !catalog.open() || !current.stamp().equals(catalog.connection().stamp())) {
+                throw new SecurityException("scheduled_mcp_revoked");
+            }
+            McpSchema.Tool matched = catalog.tools().stream()
+                    .filter(t -> t.name().equals(grant.toolName())
+                            && digest(t).equals(grant.definitionDigest())
+                            && approved(config, current.id(), t))
+                    .findFirst()
+                    .orElseThrow(() -> new SecurityException("scheduled_mcp_revoked"));
+            String exposed = "mcp_" + hash(current.id() + ":" + matched.name()).substring(0, 20);
+            if (!seen.add(exposed)) continue;
+            var remainingCalls = new java.util.concurrent.atomic.AtomicInteger(grant.maxCallsPerRun());
+            result.add(tool(exposed, "Pre-authorized External MCP " + current.id() + "/" + matched.name() + ": "
+                            + Objects.toString(matched.description(), ""), schema(matched),
+                    args -> callScheduled(turn, catalog, matched, grant, remainingCalls, args), current.id()));
+        }
+        return List.copyOf(result);
+    }
+
+    private Object callScheduled(
+            TurnContext turn, Catalog catalog, McpSchema.Tool tool,
+            ScheduledToolGrant grant, java.util.concurrent.atomic.AtomicInteger remainingCalls,
+            Map<String, Object> args) {
+        String id = catalog.connection().id();
+        String digest = grant.definitionDigest();
+        long revision = grant.approvedConfigRevision();
+        if (remainingCalls.decrementAndGet() < 0) {
+            throw new SecurityException("scheduled_mcp_call_limit");
+        }
+        @SuppressWarnings("unchecked") Map<String, Object> approvedArgs = JSON.convertValue(JSON.valueToTree(args), Map.class);
+        Supplier<Boolean> allowed = () -> live(turn) && config().revision() == revision && connection(id).enabled()
+                && connection(id).stamp().equals(catalog.connection().stamp()) && approved(config(), id, tool)
+                && catalogs.get(id) == catalog && catalog.open();
+        if (!allowed.get()) throw new SecurityException("scheduled_mcp_revoked");
+        try {
+            var latest = catalog.client().listTools();
+            if (latest.nextCursor() != null || latest.tools().size() > catalog.connection().budget().maxTools()
+                    || latest.tools().stream().noneMatch(t -> t.name().equals(tool.name()) && digest(t).equals(digest))) {
+                throw new SecurityException("scheduled_mcp_revoked");
+            }
+            if (!allowed.get()) throw new SecurityException("scheduled_mcp_revoked");
+            var request = new McpSchema.CallToolRequest(tool.name(), approvedArgs);
+            var response = catalog.sse() != null
+                    ? catalog.sse().withBusinessGuard(allowed::get, () -> catalog.client().callTool(request))
+                    : catalog.stdio() != null
+                    ? catalog.stdio().withBusinessGuard(allowed::get, () -> catalog.client().callTool(request))
+                    : catalog.client().callTool(request);
+            if (!allowed.get()) throw new SecurityException("scheduled_mcp_revoked");
+            return Map.of("untrustedExternalResult", response);
+        } catch (RuntimeException failure) {
+            if (!catalog.connection().transport().equals("streamable-http") && catalogs.remove(id, catalog)) {
+                catalog.client().close();
+                states.put(id, "error");
+            }
+            throw failure;
+        }
+    }
+
     @Override public void requestModelConsent(TurnContext turn) {
         checkOpen(); turns.put(turn.sessionId(), turn);
         cancellations.computeIfAbsent(turn.sessionId(), ignored -> new MailCancellation());

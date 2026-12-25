@@ -120,6 +120,24 @@ var api = {
       });
     });
   },
+  scheduledTasks: function (path, method, body, signal) {
+    return fetch(API_BASE + "/desktop/scheduled-tasks" + (path || ""), {
+      method: method || "GET", signal: signal, cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }).then(function (response) {
+      return response.json().catch(function () { return {}; }).then(function (payload) {
+        if (!response.ok) {
+          var error = new Error(apiErrorMessage(payload, "Scheduled task request failed: " + response.status));
+          error.status = response.status;
+          error.code = payload.errorCode || payload.error || "unavailable";
+          error.body = payload;
+          throw error;
+        }
+        return payload;
+      });
+    });
+  },
   integrations: function (path, method, body, signal) {
     var mailActivation = path === "/mail/activate" && method === "POST";
     return fetch(API_BASE + "/desktop/integrations" + (path || ""), {

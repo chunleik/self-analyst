@@ -1480,6 +1480,68 @@ public class ChatSessionStore implements AutoCloseable {
     }
 
     /**
+     * Creates a new session in the background (e.g. scheduled task delivery) without
+     * overwriting the user's current active session pointer.
+     */
+    public synchronized Session createBackgroundSession(String title, String source,
+                                                        String userContent, String assistantContent) {
+        Session s = new Session();
+        s.id = newId();
+        Instant now = Instant.now();
+        s.createdAt = now;
+        s.updatedAt = now;
+        s.title = (title != null && !title.isBlank()) ? title : "定时任务";
+        s.source = normalizeSource(source);
+        s.memoryPolicy = normalizeMemoryPolicy(null);
+        s.messages = new ArrayList<>();
+        Message userMsg = new Message();
+        userMsg.role = "user";
+        userMsg.content = userContent == null ? "" : userContent;
+        userMsg.status = "sent";
+        stamp(userMsg);
+        Message assistantMsg = new Message();
+        assistantMsg.role = "assistant";
+        assistantMsg.content = assistantContent == null ? "" : assistantContent;
+        assistantMsg.status = "sent";
+        stamp(assistantMsg);
+        s.messages.add(userMsg);
+        s.messages.add(assistantMsg);
+        ensureReady();
+        commitSessionMutation(s, false);
+        return s;
+    }
+
+    /**
+     * Atomically appends a server-owned completed scheduled turn (user + sent assistant)
+     * into an existing session without relaxing client pending-only message validation.
+     */
+    public synchronized List<Message> appendScheduledTurn(String id, String userContent, String assistantContent) {
+        Session s = getSession(id);
+        if (s == null) return null;
+        if (s.messages == null) s.messages = new ArrayList<>();
+        Message userMsg = new Message();
+        userMsg.role = "user";
+        userMsg.content = userContent == null ? "" : userContent;
+        userMsg.status = "sent";
+        stamp(userMsg);
+        Message assistantMsg = new Message();
+        assistantMsg.role = "assistant";
+        assistantMsg.content = assistantContent == null ? "" : assistantContent;
+        assistantMsg.status = "sent";
+        stamp(assistantMsg);
+        s.messages.add(userMsg);
+        s.messages.add(assistantMsg);
+        s.updatedAt = Instant.now();
+        commitSessionMutation(s, false);
+        return List.of(userMsg, assistantMsg);
+    }
+
+    /** Returns the current monotonic session mutation generation. */
+    public synchronized long currentGeneration() {
+        return listIndex().generation;
+    }
+
+    /**
      * Patch non-null meta fields (SPEC-CSP-API-004). Never touches
      * {@code messages}. Bumps {@code updatedAt}. Returns the updated
      * session, or {@code null} if absent.
@@ -1834,7 +1896,7 @@ public class ChatSessionStore implements AutoCloseable {
     private static String normalizeSource(String source) {
         if (source == null || source.isBlank()) return "manual";
         return switch (source) {
-            case "manual", "agent_context", "task_context", "summary_repair" -> source;
+            case "manual", "agent_context", "task_context", "summary_repair", "scheduled" -> source;
             default -> throw new IllegalArgumentException("Invalid chat session source: " + source);
         };
     }

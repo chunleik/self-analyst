@@ -70,6 +70,15 @@ var state = {
   memoryLoadError: null,
   pendingMemoryCount: 0,
   memoryDraft: "",
+  scheduledTasks: [],
+  scheduledProposals: [],
+  scheduledActiveRun: null,
+  scheduledAvailableMcpTools: [],
+  scheduledUnreadSessions: [],
+  scheduledChatGeneration: null,
+  scheduledTasksOpen: false,
+  scheduledTasksLoading: false,
+  scheduledTasksError: "",
 };
 
 // Legacy localStorage key. No longer a data source (sessions live in the

@@ -204,6 +204,7 @@ function configureDeepChat(element) {
   };
   element.auxiliaryStyle = [
     typeof documentCardStyles === "string" ? documentCardStyles : "",
+    typeof scheduledTaskCardStyles === "string" ? scheduledTaskCardStyles : "",
     ".sa-chat-actions{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 2px}",
     ".sa-chat-action{border:1px solid var(--border-color);border-radius:6px;padding:5px 9px;background:var(--bg-card);color:var(--accent);font:inherit;font-size:11px;cursor:pointer}",
     ".sa-chat-action:hover{border-color:var(--accent);background:var(--accent-dim)}",
@@ -482,6 +483,10 @@ function deepChatDisplayMessages(session) {
       var slot = documentSlotHtml(session, i);
       if (slot) result[result.length - 1].html = (result[result.length - 1].html || "") + slot;
     }
+    if (typeof scheduledTaskSlotHtml === "function") {
+      var schedSlot = scheduledTaskSlotHtml(session, i);
+      if (schedSlot) result[result.length - 1].html = (result[result.length - 1].html || "") + schedSlot;
+    }
     if (typeof summaryRepairSlotHtml === "function") {
       var repairSlot = summaryRepairSlotHtml(session, i);
       if (repairSlot) result[result.length - 1].html = (result[result.length - 1].html || "") + repairSlot;
@@ -530,6 +535,7 @@ function renderDeepChatThread() {
     element.addMessage(messages[i], true);
   }
   if (typeof mountChatDocuments === "function") mountChatDocuments();
+  if (typeof mountScheduledTaskCards === "function") mountScheduledTaskCards();
   if (typeof mountSummaryRepair === "function") mountSummaryRepair();
   var transientError = session ? deepChatTransientError(session.id) : null;
   if (transientError && transientError.draft && !transientError.draftApplied) {

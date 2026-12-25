@@ -114,6 +114,28 @@ class MailNativeToolGuardTest {
             assertEquals(1,calls.get());
         }
     }
+    @Test void mailTaintedSessionAllowsListScheduledTasksButDeniesProposeScheduledTask() {
+        try (var store = new ChatSessionStore(root)) {
+            String id = store.create(new ChatSessionStore.CreateRequest()).id;
+            var policy = new MailSessionPolicy(store);
+            policy.consentTarget(id, "https://model.example/v1");
+            policy.beforeMailResult(id, "https://model.example/v1");
+            var calls = new AtomicInteger();
+            new MailNativeToolGuard(tool("list_scheduled_tasks", calls), () -> policy, () -> null)
+                    .callAsync(param(id, true, Map.of())).block();
+            assertEquals(1, calls.get());
+            assertThrows(IllegalStateException.class, () ->
+                    new MailNativeToolGuard(tool("propose_scheduled_task", calls), () -> policy, () -> null)
+                            .callAsync(param(id, true, Map.of("name", "injected"))).block());
+            assertThrows(IllegalStateException.class, () ->
+                    new MailNativeToolGuard(tool("propose_scheduled_task_update", calls), () -> policy, () -> null)
+                            .callAsync(param(id, true, Map.of("taskId", "t1"))).block());
+            assertThrows(IllegalStateException.class, () ->
+                    new MailNativeToolGuard(tool("propose_scheduled_task_delete", calls), () -> policy, () -> null)
+                            .callAsync(param(id, true, Map.of("taskId", "t1"))).block());
+            assertEquals(1, calls.get());
+        }
+    }
     static ToolCallParam param(String id, boolean managed, Map<String,Object> input) {
         return param(id, "a".repeat(12), managed, input);
     }

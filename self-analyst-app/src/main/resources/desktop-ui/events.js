@@ -237,6 +237,7 @@ function setupEvents() {
   state.dom.newChatSessionBtn.addEventListener("click", function () {
     createChatSession({ title: t("chat.newSessionDefault") }).then(function () {
       switchTab("chat");
+      if (typeof closeChatPanelDrawer === "function") closeChatPanelDrawer({ restoreFocus: false });
       renderChatTab();
       focusChatComposer();
     }).catch(function (err) {
@@ -250,6 +251,7 @@ function setupEvents() {
   });
 
   if (typeof bindChatComposer === "function") bindChatComposer();
+  if (typeof bindChatPanelDrawers === "function") bindChatPanelDrawers();
 
   // Context toggles
   var toggles = state.dom.chatContextToggles.querySelectorAll("input[type=checkbox]");
@@ -264,7 +266,7 @@ function setupEvents() {
     loadAll();
   });
 
-  // Keyboard shortcut: Escape to close chat / config modal
+  // Keyboard shortcut: Escape to close chat / config modal / responsive chat drawers
   document.addEventListener("keydown", function (e) {
     if (e.key !== "Escape") return;
     if (state.chatOpen) {
@@ -273,6 +275,12 @@ function setupEvents() {
       closeFileSettingsModal();
     } else if (state.configOpen) {
       closeConfigModal();
+    } else if (!state.scheduledTasksOpen && state.chatDrawerOpen
+        && typeof closeChatPanelDrawer === "function") {
+      var deleteDialog = document.getElementById("session-delete-dialog");
+      var helpDialog = document.getElementById("help-dialog");
+      if ((deleteDialog && deleteDialog.open) || (helpDialog && helpDialog.open)) return;
+      closeChatPanelDrawer();
     }
   });
 }

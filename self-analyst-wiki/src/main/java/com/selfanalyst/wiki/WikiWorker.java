@@ -41,6 +41,7 @@ public class WikiWorker {
 
     private final ScheduledExecutorService executor;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
     private volatile Instant enqueueCursor;
     private volatile boolean recoverPaused;
     private static final Instant PAUSED_UNTIL = Instant.parse("9999-12-31T00:00:00Z");
@@ -82,6 +83,7 @@ public class WikiWorker {
 
     public void start() {
         if (!running.compareAndSet(false, true)) return;
+        shuttingDown.set(false);
         recoverPaused = true;
 
         Instant startedAt = nowSupplier.get();
@@ -104,6 +106,7 @@ public class WikiWorker {
     }
 
     public void shutdown() {
+        shuttingDown.set(true);
         running.set(false);
         executor.shutdownNow();
         boolean interrupted = false;
@@ -322,6 +325,10 @@ public class WikiWorker {
         } catch (WikiPeriodBudgetException exhausted) {
             recordFailure(entry, expectedRevision, facts, period, "period_budget", "WIKI_PERIOD_BUDGET_EXHAUSTED", PAUSED_UNTIL, false, attemptedConfiguration);
         } catch (WikiSummaryPipeline.CallFailure failure) {
+            if (shuttingDown.get() && failure.kind() == WikiSummaryPipeline.FailureKind.INTERRUPTED) {
+                log.debug("Wiki entry {} interrupted by worker shutdown; preserving status {}", id, entry.status());
+                return;
+            }
             String state = failure.kind().name().toLowerCase(java.util.Locale.ROOT);
             Instant next = retryTime(entry);
             if (failure.kind() == WikiSummaryPipeline.FailureKind.CONFIGURATION
@@ -334,9 +341,13 @@ public class WikiWorker {
         } catch (com.selfanalyst.wiki.usage.LlmUnavailableException unavailable) {
             recordFailure(entry, expectedRevision, facts, period, "configuration", "WIKI_MODEL_UNAVAILABLE", PAUSED_UNTIL, false, attemptedConfiguration);
         } catch (Exception e) {
+            if (published) return; // A checkpoint-cleanup/index failure cannot undo a committed summary.
+            if (!generated && shuttingDown.get() && isInterrupted(e)) {
+                log.debug("Wiki entry {} interrupted by worker shutdown; preserving status {}", id, entry.status());
+                return;
+            }
             String code = safeFailure(e);
             log.warn("Wiki entry {} failed: {}", id, code);
-            if (published) return; // A checkpoint-cleanup/index failure cannot undo a committed summary.
             String state = generated ? "publish_failed" : code.startsWith("WIKI_EVIDENCE_")
                     || code.startsWith("WIKI_NARRATIVE_") || code.startsWith("WIKI_RESPONSE_") ? "quality" : "transport";
             recordFailure(entry, expectedRevision, facts, period, state, code, retryTime(entry), true, attemptedConfiguration);
@@ -400,6 +411,16 @@ public class WikiWorker {
 
     private static WikiPeriod period(WikiEntry entry) {
         return new WikiPeriod(entry.level(), entry.periodStart(), entry.periodEnd(), entry.timezone());
+    }
+
+    private static boolean isInterrupted(Throwable error) {
+        if (Thread.currentThread().isInterrupted()) return true;
+        for (Throwable cur = error; cur != null; cur = cur.getCause()) {
+            if (cur instanceof InterruptedException || cur instanceof java.nio.channels.ClosedByInterruptException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String safeFailure(Exception error) {

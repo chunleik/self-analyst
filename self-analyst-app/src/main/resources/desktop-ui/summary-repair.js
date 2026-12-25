@@ -108,6 +108,7 @@ function refreshSummaryRepair(force) {
   var contextPanel = typeof document !== "undefined" && document.getElementById("summary-repair-context");
   var layout = contextPanel && contextPanel.closest && contextPanel.closest(".chat-tab-layout");
   if (layout) layout.classList.toggle("has-summary-repair", isSummaryRepairSession(session));
+  if (typeof syncChatDrawerState === "function") syncChatDrawerState();
   if (!isSummaryRepairSession(session)) {
     if (contextPanel) { contextPanel.hidden = true; contextPanel.replaceChildren(); }
     return Promise.resolve(null);

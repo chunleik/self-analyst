@@ -158,4 +158,47 @@ class ScheduledTaskServiceIntegrationTest {
             assertNull(paused.targetSessionId());
         }
     }
+
+    @Test
+    void onChatGateReleasedImmediatelyWakesBusyManualRun(@TempDir Path root) throws Exception {
+        Clock clock = Clock.systemUTC();
+        var gateBusy = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var firstBusyHit = new java.util.concurrent.CountDownLatch(1);
+        var completed = new java.util.concurrent.CountDownLatch(1);
+        try (var chatStore = new ChatSessionStore(root);
+             var taskStore = new ScheduledTaskStore(root);
+             var service = new ScheduledTaskService(
+                     taskStore, chatStore,
+                     (req, onSuccess) -> {
+                         if (gateBusy.get()) {
+                             firstBusyHit.countDown();
+                             return ScheduledRunOutcome.busy();
+                         }
+                         var delivered = onSuccess.apply("woke-up");
+                         completed.countDown();
+                         return ScheduledRunOutcome.succeeded("woke-up", delivered);
+                     },
+                     null, clock, Duration.ofSeconds(60), Duration.ofSeconds(10),
+                     Duration.ofSeconds(15), Duration.ofSeconds(10))) {
+
+            service.start();
+            var session = chatStore.create(new ChatSessionStore.CreateRequest());
+            var spec = MAPPER.createObjectNode().put("hour", 15).put("minute", 5);
+            var task = service.createFromUi("WakeTest", "prompt", true,
+                    ScheduleKind.DAILY, spec, "Asia/Shanghai",
+                    MisfirePolicy.CATCH_UP_ONCE, 120, DeliveryMode.BOUND_SESSION, session.id, List.of());
+
+            long startNanos = System.nanoTime();
+            service.triggerManualRun(task.id());
+            assertTrue(firstBusyHit.await(2, java.util.concurrent.TimeUnit.SECONDS));
+
+            // Simulate interactive chat releasing the gate well before the 10s busyPollInterval
+            gateBusy.set(false);
+            service.onChatGateReleased();
+
+            assertTrue(completed.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            long elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            assertTrue(elapsedMs < 3000, "Expected immediate wakeup well under 10s poll interval, took " + elapsedMs + "ms");
+        }
+    }
 }

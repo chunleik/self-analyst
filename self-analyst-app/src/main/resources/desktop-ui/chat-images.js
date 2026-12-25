@@ -6,6 +6,9 @@ var chatImageQueues = Object.create(null);
 var chatImageErrors = Object.create(null);
 var chatImagePasteBound = false;
 var chatImageLoading = 0;
+var chatImageBlobCache = Object.create(null);
+var chatImageBlobPending = Object.create(null);
+var CHAT_IMAGE_URL_RE = /^\/desktop\/chat\/sessions\/([a-f0-9]{32})\/images\/[a-f0-9]{32}$/;
 function chatImageKey() { return state.activeChatSessionId || "new"; }
 function chatImageDraft(key) { return chatImageDrafts[key || chatImageKey()] || []; }
 function chatHasImages() { return chatImageDraft().length > 0; }
@@ -104,13 +107,86 @@ async function uploadChatImages(session, draft) {
   return ids;
 }
 
+function chatImageNeedsAuthFetch() {
+  return typeof window !== "undefined" && !!window.__SELF_ANALYST_DESKTOP__ && typeof fetch === "function";
+}
+
+function revokeChatSessionImageBlobs(sessionId) {
+  if (!sessionId) return;
+  Object.keys(chatImageBlobCache).forEach(function (rawUrl) {
+    var entry = chatImageBlobCache[rawUrl];
+    if (entry && entry.session === sessionId) {
+      if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(entry.blobUrl);
+      }
+      delete chatImageBlobCache[rawUrl];
+    }
+  });
+}
+
 function chatImageHtml(message) {
-  return (message.images || []).filter(function (image) {
-    return /^\/desktop\/chat\/sessions\/[a-f0-9]{32}\/images\/[a-f0-9]{32}$/.test(image.url);
+  var needsAuth = chatImageNeedsAuthFetch();
+  var imagesHtml = (message.images || []).filter(function (image) {
+    return image && CHAT_IMAGE_URL_RE.test(image.url);
   }).map(function (image) {
-    return '<img class="chat-message-image" style="max-width:240px;max-height:180px;object-fit:contain" src="' +
-      escHtml(image.url) + '" alt="' + escHtml(t("chat.imagePreview")) + '" loading="lazy">';
+    var cached = chatImageBlobCache[image.url];
+    var srcAttr = cached
+      ? ' src="' + escHtml(cached.blobUrl) + '"'
+      : (needsAuth ? "" : ' src="' + escHtml(image.url) + '"');
+    return '<img class="chat-message-image" style="max-width:240px;max-height:180px;object-fit:contain;border-radius:8px;display:block;margin:4px 0;color:#526071;"' +
+      srcAttr + ' data-chat-image-src="' + escHtml(image.url) + '" alt="' + escHtml(t("chat.imagePreview")) + '" loading="lazy">';
   }).join("");
+  var filesHtml = typeof chatFileHtml === "function" ? chatFileHtml(message) : "";
+  return imagesHtml + filesHtml;
+}
+
+function hydrateChatMessageImages() {
+  if (typeof fetch !== "function" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return;
+  var needsAuth = chatImageNeedsAuthFetch();
+  var deepSurface = typeof deepChatElement === "function" && deepChatElement();
+  var roots = [typeof document !== "undefined" ? document : null, deepSurface && deepSurface.shadowRoot].filter(Boolean);
+  roots.forEach(function (root) {
+    if (typeof root.querySelectorAll !== "function") return;
+    root.querySelectorAll("img.chat-message-image[data-chat-image-src]").forEach(function (img) {
+      var rawUrl = img.getAttribute("data-chat-image-src");
+      if (!rawUrl || !CHAT_IMAGE_URL_RE.test(rawUrl)) return;
+      var cached = chatImageBlobCache[rawUrl];
+      if (cached) {
+        if (img.getAttribute("src") !== cached.blobUrl) img.src = cached.blobUrl;
+        return;
+      }
+      if (!needsAuth && img.getAttribute("src")) return;
+      var pending = chatImageBlobPending[rawUrl];
+      if (!pending) {
+        var match = rawUrl.match(CHAT_IMAGE_URL_RE);
+        var sessionId = match ? match[1] : "";
+        pending = fetch(API_BASE + rawUrl, { cache: "no-store" })
+          .then(function (resp) {
+            if (!resp || !resp.ok) throw new Error("HTTP " + (resp && resp.status));
+            return resp.blob();
+          })
+          .then(function (blob) {
+            var blobUrl = URL.createObjectURL(blob);
+            chatImageBlobCache[rawUrl] = { blobUrl: blobUrl, session: sessionId };
+            return blobUrl;
+          })
+          .finally(function () {
+            delete chatImageBlobPending[rawUrl];
+          });
+        chatImageBlobPending[rawUrl] = pending;
+      }
+      pending.then(function (blobUrl) {
+        if (img.getAttribute("data-chat-image-src") === rawUrl) {
+          img.alt = t("chat.imagePreview");
+          img.src = blobUrl;
+        }
+      }).catch(function () {
+        if (img.getAttribute("data-chat-image-src") === rawUrl) {
+          img.alt = t("chat.imageUnavailable");
+        }
+      });
+    });
+  });
 }
 
 function chatImageEventPath(event) {
@@ -128,7 +204,8 @@ function bindChatImageInputs() {
     if (!files.length) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    addChatImages(files);
+    if (typeof addChatAttachments === "function") addChatAttachments(files);
+    else addChatImages(files);
   }, true);
   document.addEventListener("dragover", function (event) {
     if (state.tab !== "chat" || !chatImageEventPath(event).some(function (node) {
@@ -161,7 +238,8 @@ function bindChatImageInputs() {
       renderChatImages();
       return;
     }
-    addChatImages(files);
+    if (typeof addChatAttachments === "function") addChatAttachments(files);
+    else addChatImages(files);
   });
 }
 
@@ -182,23 +260,43 @@ function renderChatImages() {
   });
   var key = chatImageKey();
   var draft = chatImageDraft(key);
-  var disabled = state.chatSending || chatImageLoading ? " disabled" : "";
-  var html = '<div class="chat-image-tools"><button type="button" class="btn btn-sm" data-add-image' + disabled +
-    ' aria-label="' + escHtml(t("chat.addImage")) + '" title="' + escHtml(t("chat.addImage")) + '">+</button>' +
-    '<input type="file" accept="image/png,image/jpeg" multiple hidden tabindex="-1"' + disabled + '>' +
-    (draft.length ? '<span class="chat-image-count">' + escHtml(t("chat.imageCount").replace("{count}", draft.length)) + '</span>' : '') + '</div><div class="chat-image-error" role="status" aria-live="polite">' +
-    escHtml(chatImageErrors[key] || "") + '</div>';
+  var fileDraft = typeof chatFileDraft === "function" ? chatFileDraft(key) : [];
+  var fileLoading = typeof chatFileLoading !== "undefined" && chatFileLoading > 0;
+  var disabled = state.chatSending || chatImageLoading || fileLoading ? " disabled" : "";
+  var hasFileSupport = typeof chatFileDraft === "function";
+  var addKey = hasFileSupport ? "chat.addAttachment" : "chat.addImage";
+  var acceptAttr = typeof CHAT_FILE_ACCEPT === "string" ? CHAT_FILE_ACCEPT : "image/png,image/jpeg";
+  var totalCount = draft.length + fileDraft.length;
+  var countText = totalCount
+    ? (hasFileSupport ? t("chat.attachmentCount").replace("{count}", totalCount) : t("chat.imageCount").replace("{count}", draft.length))
+    : "";
+  var fileError = typeof chatFileErrors !== "undefined" ? (chatFileErrors[key] || "") : "";
+  var combinedError = [chatImageErrors[key] || "", fileError].filter(Boolean).join(" · ");
+  var addIcon = hasFileSupport
+    ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>'
+    : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>';
+  var html = '<div class="chat-image-tools"><button type="button" class="btn btn-outline chat-image-add-btn" data-add-image' + disabled +
+    ' aria-label="' + escHtml(t(addKey)) + '" title="' + escHtml(t(addKey)) + '">' + addIcon +
+    '<span class="chat-image-add-label">' + escHtml(t(addKey)) + '</span></button>' +
+    '<input type="file" accept="' + escHtml(acceptAttr) + '" multiple hidden tabindex="-1"' + disabled + '>' +
+    (countText ? '<span class="chat-image-count">' + escHtml(countText) + '</span>' : '') + '</div><div class="chat-image-error" role="status" aria-live="polite">' +
+    escHtml(combinedError) + '</div>';
+  var removeIcon = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
   var previewHtml = draft.map(function (item, index) {
-    return '<div><img src="' + escHtml(item.url) + '" alt="' + escHtml(t("chat.imagePreview")) + ' ' + (index + 1) +
-        '"><button type="button" data-remove-image="' + index + '"' + disabled + ' aria-label="' +
-        escHtml(t("chat.removeImage")) + ' ' + (index + 1) + '">' + escHtml(t("chat.removeImage")) + ' ' + (index + 1) + '</button></div>';
-  }).join("");
-  previews.hidden = !draft.length;
+    var removeLabel = t("chat.removeImage") + " " + (index + 1);
+    return '<div class="chat-image-preview chat-attachment-image"><img src="' + escHtml(item.url) + '" alt="' + escHtml(t("chat.imagePreview")) + ' ' + (index + 1) +
+        '"><button type="button" class="chat-image-remove-btn" data-remove-image="' + index + '"' + disabled + ' aria-label="' +
+        escHtml(removeLabel) + '" title="' + escHtml(removeLabel) + '">' + removeIcon + '</button></div>';
+  }).join("") + (typeof chatFilePreviewHtml === "function" ? chatFilePreviewHtml(fileDraft, disabled, removeIcon) : "");
+  previews.hidden = totalCount === 0;
   if (previews.chatImageSignature !== key + previewHtml) {
     previews.chatImageSignature = key + previewHtml;
     previews.innerHTML = previewHtml;
     previews.querySelectorAll("[data-remove-image]").forEach(function (button) {
       button.onclick = function () { removeChatImage(key, Number(button.dataset.removeImage)); };
+    });
+    previews.querySelectorAll("[data-remove-file]").forEach(function (button) {
+      button.onclick = function () { removeChatFile(key, Number(button.dataset.removeFile)); };
     });
   }
   // Streaming renders must not replace unchanged focused controls.
@@ -219,7 +317,8 @@ function renderChatImages() {
     if (key !== chatImageKey()) return;
     var files = Array.from(event.target.files || []);
     event.target.value = "";
-    addChatImages(files);
+    if (typeof addChatAttachments === "function") addChatAttachments(files);
+    else addChatImages(files);
     focusComposer();
   };
   input.oncancel = focusComposer;

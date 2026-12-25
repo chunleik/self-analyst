@@ -320,7 +320,7 @@ final class RuntimeStorageCompatibility {
             }
             columns(connection, "wiki_semantic_documents", "doc_id,entry_id,doc_type,level,period_start,period_end,text_hash,embedding_model,embedding_dimensions,status,retry_count,next_retry_at,last_error,created_at,updated_at,indexed_at");
         } else if (kind.equals("memory") && name.equals("ontology.db")) {
-            scalar(connection, "PRAGMA user_version", "1");
+            scalar(connection, "PRAGMA user_version", "2");
             columns(connection, "user_state", "id,body");
             columns(connection, "projection", "id,body");
             for (String table : java.util.List.of("user_state", "projection")) {

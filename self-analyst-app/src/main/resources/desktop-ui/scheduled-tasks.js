@@ -66,11 +66,11 @@ var scheduledTaskCardStyles = [
 
 var scheduledUiState = {
   pollTimer: null,
+  activePollTimer: null,
   polling: false,
   initialized: false,
   lastTrigger: null,
   focusedTaskId: null,
-  expandedRuns: Object.create(null),
   runsCache: Object.create(null),
   cardBusy: Object.create(null),
   cardErrors: Object.create(null),
@@ -966,6 +966,18 @@ function refreshScheduledTasks(options) {
     if (state.scheduledTasksOpen) renderScheduledTasksModal();
     if (typeof renderChatSessionList === "function") renderChatSessionList();
 
+    if (scheduledUiState.activePollTimer && typeof clearTimeout === "function") {
+      clearTimeout(scheduledUiState.activePollTimer);
+      scheduledUiState.activePollTimer = null;
+    }
+    if (state.scheduledActiveRun && typeof setTimeout === "function") {
+      scheduledUiState.activePollTimer = setTimeout(function () {
+        scheduledUiState.activePollTimer = null;
+        if (typeof document !== "undefined" && document.hidden) return;
+        refreshScheduledTasks();
+      }, 2000);
+    }
+
     if (prevGen != null && state.scheduledChatGeneration != null && state.scheduledChatGeneration > prevGen && !state.chatSending) {
       return preserveComposerAndRefreshActiveSession(state.activeChatSessionId);
     }
@@ -1001,15 +1013,23 @@ function openScheduledTasksModal(trigger, focusTaskId) {
   scheduledUiState.lastTrigger = trigger || document.activeElement;
   scheduledUiState.focusedTaskId = focusTaskId || null;
   state.scheduledTasksOpen = true;
-  if (focusTaskId) {
-    scheduledUiState.expandedRuns[focusTaskId] = true;
-  }
   modal.classList.remove("hidden");
   renderScheduledTasksModal();
-  refreshScheduledTasks({ force: true });
   if (focusTaskId) {
     loadScheduledTaskRuns(focusTaskId);
+  } else {
+    (state.scheduledTasks || []).forEach(function (task) {
+      if (task && task.id) loadScheduledTaskRuns(task.id);
+    });
   }
+  refreshScheduledTasks({ force: true }).then(function () {
+    if (!state.scheduledTasksOpen || focusTaskId) return;
+    (state.scheduledTasks || []).forEach(function (task) {
+      if (task && task.id && !Object.prototype.hasOwnProperty.call(scheduledUiState.runsCache, task.id)) {
+        loadScheduledTaskRuns(task.id);
+      }
+    });
+  });
   var closeBtn = document.getElementById("scheduled-tasks-close-btn");
   if (closeBtn && typeof closeBtn.focus === "function") closeBtn.focus();
 }
@@ -1080,78 +1100,24 @@ function renderScheduledTasksModal() {
         cardBody.appendChild(scheduledEl("div", t("scheduled.field.mcpGrants") + ": " + grantsText, "scheduled-detail-meta"));
       }
 
-      if (scheduledUiState.expandedRuns[task.id]) {
+      var runs = scheduledUiState.runsCache[task.id];
+      if (Array.isArray(runs) && runs.length > 0) {
         var runsDiv = scheduledEl("div", null, "scheduled-runs-list");
-        var runs = scheduledUiState.runsCache[task.id] || [];
-        if (runs.length === 0) {
-          runsDiv.appendChild(scheduledEl("div", t("scheduled.noRuns"), "scheduled-detail-meta"));
-        } else {
-          runs.forEach(function (r) {
-            var runRow = scheduledEl("div", null, "scheduled-run-row");
-            var runMeta = scheduledEl("span", null, "scheduled-run-meta");
-            runMeta.appendChild(scheduledEl("span", formatScheduledTimeText(r.startedAt) + " · " + r.triggerType));
-            if (r.errorCode) {
-              runMeta.appendChild(scheduledEl("span", "(" + r.errorCode + ")"));
-            }
-            runRow.appendChild(runMeta);
-            var statusCls = scheduledRunStatusClass(r.status);
-            runRow.appendChild(scheduledEl("span", r.status, "scheduled-run-status" + (statusCls ? " " + statusCls : "")));
-            runsDiv.appendChild(runRow);
-          });
-        }
+        runs.forEach(function (r) {
+          var runRow = scheduledEl("div", null, "scheduled-run-row");
+          var runMeta = scheduledEl("span", null, "scheduled-run-meta");
+          runMeta.appendChild(scheduledEl("span", formatScheduledTimeText(r.startedAt) + " · " + r.triggerType));
+          if (r.errorCode) {
+            runMeta.appendChild(scheduledEl("span", "(" + r.errorCode + ")"));
+          }
+          runRow.appendChild(runMeta);
+          var statusCls = scheduledRunStatusClass(r.status);
+          runRow.appendChild(scheduledEl("span", r.status, "scheduled-run-status" + (statusCls ? " " + statusCls : "")));
+          runsDiv.appendChild(runRow);
+        });
         cardBody.appendChild(runsDiv);
       }
       card.appendChild(cardBody);
-
-      var footer = scheduledEl("div", null, "scheduled-card-footer");
-      var actions = scheduledEl("div", null, "scheduled-card-actions");
-
-      if (isRunning) {
-        var stopBtn = scheduledEl("button", t("scheduled.cancelRun"), "danger");
-        stopBtn.type = "button";
-        stopBtn.onclick = function () {
-          api.scheduledTasks("/" + encodeURIComponent(task.id) + "/cancel", "POST")
-            .then(function () { return refreshScheduledTasks({ force: true }); });
-        };
-        actions.appendChild(stopBtn);
-      } else if (task.status === "ENABLED") {
-        var runBtn = scheduledEl("button", t("scheduled.runNow"), "");
-        runBtn.type = "button";
-        runBtn.onclick = function () {
-          api.scheduledTasks("/" + encodeURIComponent(task.id) + "/run", "POST")
-            .then(function () { return refreshScheduledTasks({ force: true }); });
-        };
-        actions.appendChild(runBtn);
-      }
-
-      var jumpTarget = task.targetSessionId || task.sourceSessionId;
-      if (jumpTarget) {
-        var jumpBtn = scheduledEl("button", t("scheduled.jumpSession"), "");
-        jumpBtn.type = "button";
-        jumpBtn.onclick = function () {
-          closeScheduledTasksModal();
-          state.activeChatSessionId = jumpTarget;
-          markScheduledSessionRead(jumpTarget);
-          if (typeof renderChatTab === "function") renderChatTab();
-        };
-        actions.appendChild(jumpBtn);
-      }
-
-      var historyBtn = scheduledEl("button", t("scheduled.history"), "");
-      historyBtn.type = "button";
-      historyBtn.onclick = function () {
-        var open = !scheduledUiState.expandedRuns[task.id];
-        scheduledUiState.expandedRuns[task.id] = open;
-        if (open) {
-          loadScheduledTaskRuns(task.id);
-        } else {
-          renderScheduledTasksModal();
-        }
-      };
-      actions.appendChild(historyBtn);
-
-      footer.appendChild(actions);
-      card.appendChild(footer);
       list.appendChild(card);
     });
   }

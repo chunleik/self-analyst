@@ -298,10 +298,13 @@ test("right sidebar renders all task summaries safely and viewer modal omits cre
 
   const modalBody = h.elements["scheduled-tasks-modal-body"];
   const btnTexts = modalBody.querySelectorAll("button").map(b => b.textContent);
+  assert.ok(modalBody.textContent.includes(zhCatalog["scheduled.chatManagedHint"]));
   assert.ok(modalBody.textContent.includes("搜索并总结今日A股收盘信息"));
-  assert.ok(btnTexts.includes(zhCatalog["scheduled.history"]));
-  assert.ok(btnTexts.includes(zhCatalog["scheduled.jumpSession"]));
-  assert.ok(btnTexts.includes(zhCatalog["scheduled.runNow"]));
+  assert.equal(btnTexts.length, 0);
+  assert.equal(btnTexts.includes(zhCatalog["scheduled.history"]), false);
+  assert.equal(btnTexts.includes(zhCatalog["scheduled.jumpSession"]), false);
+  assert.equal(btnTexts.includes(zhCatalog["scheduled.runNow"]), false);
+  assert.equal(btnTexts.includes(zhCatalog["scheduled.cancelRun"]), false);
   assert.equal(btnTexts.includes(zhCatalog["scheduled.newBtn"]), false);
   assert.equal(btnTexts.includes(zhCatalog["scheduled.edit"]), false);
   assert.equal(btnTexts.includes(zhCatalog["chat.deleteConfirm"]), false);
@@ -645,6 +648,7 @@ test("viewer modal renders focused highlight, prompt block, and semantic run-his
   const body = h.elements["scheduled-tasks-modal-body"];
   assert.ok(body.querySelector(".scheduled-card.is-focused"));
   assert.ok(body.querySelector(".scheduled-detail-prompt"));
+  assert.equal(body.querySelectorAll("button").length, 0);
   const pills = body.querySelectorAll(".scheduled-run-status");
   assert.equal(pills.length, 5);
   assert.ok(pills[0].className.includes("is-succeeded"));
@@ -652,4 +656,11 @@ test("viewer modal renders focused highlight, prompt block, and semantic run-his
   assert.ok(pills[2].className.includes("is-skipped"));
   assert.ok(pills[3].className.includes("is-cancelled"));
   assert.ok(pills[4].className.includes("is-running"));
+
+  // Opening via View button (no focusTaskId) also auto-loads runs without action buttons
+  h.ctx.closeScheduledTasksModal();
+  h.ctx.openScheduledTasksModal(h.elements["scheduled-tasks-view-btn"]);
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(body.querySelectorAll("button").length, 0);
+  assert.equal(body.querySelectorAll(".scheduled-run-status").length, 5);
 });

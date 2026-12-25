@@ -72,3 +72,37 @@ assert.doesNotMatch(styles, /\.chat-composer textarea:focus\s*\{[^}]*outline:\s*
 assert.doesNotMatch(styles, /\.chat-composer:has\(textarea:focus-visible\)\s*\{[^}]*outline:\s*(?!none)/);
 assert.doesNotMatch(styles, /\.chat-composer:focus-within\s*\{[^}]*border-color:/);
 assert.match(cssRule('.chat-composer button:focus-visible'), /outline:\s*2px solid/);
+
+// Progressive narrow-window layout and delete-button clearance (SPEC-CHAT-TAB-002).
+assert.match(cssRule('.tab-content'), /height:\s*100%/, 'tab content must match #main-content height');
+const sessionItem = cssRule('.chat-session-item');
+const sessionPadding = sessionItem.match(/padding:\s*\d+px\s+(\d+)px\s+\d+px\s+\d+px/);
+assert.ok(sessionPadding && Number(sessionPadding[1]) >= 32, 'session item must reserve right padding for delete button');
+assert.match(chatLayout, /position:\s*relative/, 'chat layout must anchor slide-over drawers');
+assert.doesNotMatch(styles, /grid-template-rows:\s*auto\s+1fr\s+auto/, 'narrow layout must not vertically stack three tiers');
+assert.doesNotMatch(styles, /\.chat-session-sidebar\s*\{\s*max-height:\s*180px/, 'sidebar must not collapse into a 180px top strip');
+assert.doesNotMatch(styles, /\.chat-context-panel\s*\{[^}]*max-height:\s*200px/, 'context panel must not collapse into a 200px bottom strip');
+assert.match(html, /id="chat-sessions-toggle-btn"[^>]*aria-controls="chat-session-sidebar"/);
+assert.match(html, /id="chat-context-toggle-btn"[^>]*aria-controls="chat-context-panel"/);
+assert.match(html, /id="chat-drawer-backdrop"/);
+
+// Polished composer toolbar layout and image attachment affordance (SPEC-CHAT-TAB-015).
+const composerToolbar = cssRule('.chat-composer-toolbar');
+assert.match(composerToolbar, /justify-content:\s*space-between/);
+assert.match(composerToolbar, /flex-wrap:\s*wrap/);
+assert.match(cssRule('.chat-composer-actions'), /margin-left:\s*auto/);
+const toolbarStart = html.indexOf('class="chat-composer-toolbar"');
+const actionsStart = html.indexOf('class="chat-composer-actions"');
+const hintStart = html.indexOf('id="chat-composer-hint"');
+const sendBtnStart = html.indexOf('id="chat-tab-send-btn"');
+assert.ok(toolbarStart > 0 && actionsStart > toolbarStart && hintStart > actionsStart && sendBtnStart > hintStart,
+  'shortcut hint should sit inside .chat-composer-actions before the send button');
+assert.match(cssRule('.chat-image-error:empty'), /display:\s*none/);
+assert.match(cssRule('.chat-image-add-btn'), /height:\s*32px/);
+assert.match(cssRule('.chat-composer-send-btn'), /height:\s*32px/);
+assert.match(cssRule('.chat-image-preview'), /position:\s*relative/);
+assert.match(cssRule('.chat-image-remove-btn'), /position:\s*absolute/);
+assert.match(cssRule('.chat-attachment-file'), /display:\s*inline-flex/);
+assert.match(cssRule('.chat-file-badge'), /text-transform:\s*uppercase/);
+assert.match(cssRule('.chat-file-name'), /text-overflow:\s*ellipsis/);
+assert.match(html, /<script src="chat-files\.js"><\/script>/);

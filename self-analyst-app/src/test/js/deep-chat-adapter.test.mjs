@@ -238,6 +238,47 @@ test("rendering mirrors canonical messages once and pauses resync during its own
   assert.equal(element.clears, 1);
 });
 
+test("streaming deltas update the last message in place and respect user scroll-up", () => {
+  const scroller = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+  const updated = [];
+  let scrolls = 0;
+  const element = {
+    ...fakeElement(),
+    shadowRoot: { querySelector: (sel) => (sel === "#messages" ? scroller : null) },
+    updateMessage(message, index) { updated.push({ message, index }); },
+    scrollToBottom() { scrolls += 1; },
+  };
+  const active = {
+    id: "session-1",
+    title: "Chat",
+    messagesLoaded: true,
+    messages: [
+      { id: "u1", role: "user", content: "hello", status: "sent" },
+      { id: "a1", role: "assistant", content: "part 1", status: "pending" },
+    ],
+  };
+  const { box } = sandbox({ session: active, element });
+
+  box.renderDeepChatThread();
+  assert.equal(element.clears, 1);
+  assert.equal(scrolls, 1);
+
+  active.messages[1].content = "part 1 part 2";
+  box.renderDeepChatThread();
+  assert.equal(element.clears, 1, "streaming delta must not clear and rebuild thread");
+  assert.equal(updated.length, 1);
+  assert.equal(updated[0].index, 1);
+  assert.equal(updated[0].message.text, "part 1 part 2");
+  assert.equal(scrolls, 2, "auto-scrolls when already near bottom");
+
+  scroller.scrollTop = 100;
+  active.messages[1].content = "part 1 part 2 part 3";
+  box.renderDeepChatThread();
+  assert.equal(element.clears, 1);
+  assert.equal(updated.length, 2);
+  assert.equal(scrolls, 2, "must not force scrollToBottom when user scrolled up");
+});
+
 test("custom handler delegates to the existing send transaction and restores an unpersisted draft", async () => {
   const calls = [];
   const responses = [];

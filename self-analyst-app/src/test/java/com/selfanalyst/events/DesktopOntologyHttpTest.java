@@ -1,15 +1,18 @@
 package com.selfanalyst.events;
 
-import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.selfanalyst.desktop.controller.DesktopOntologyController;
+import com.selfanalyst.i18n.Lang;
 import com.selfanalyst.ontology.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.net.URI;
 import java.net.http.*;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import static com.selfanalyst.ontology.Ontology.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -18,11 +21,14 @@ class DesktopOntologyHttpTest {
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient client = HttpClient.newHttpClient();
     private String base;
+
     private HttpResponse<String> request(String method, String path, String body, boolean auth) throws Exception {
         var builder = HttpRequest.newBuilder(URI.create(base + path)).header("Content-Type", "application/json");
         if (auth) builder.header("X-SelfAnalyst-Token", "ontology-test-token");
-        return client.send(builder.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+        return client.send(builder.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body)).build(),
+                HttpResponse.BodyHandlers.ofString());
     }
+
     @Test void productionDesktopSupportsOntologyWithoutModelAndIsolatesCorruptStore() throws Exception {
         for (boolean corrupt : new boolean[]{false, true}) {
             Path dir = root.resolve(corrupt ? "broken" : "healthy");
@@ -33,48 +39,115 @@ class DesktopOntologyHttpTest {
             }
             EventServer server = new EventServer(dir.resolve("events"), 0, "ontology-test-token");
             var userConfig = new com.selfanalyst.desktop.store.UserConfigStore(dir.resolve("config"));
-            // Legacy Neo4j keys in config.toml must be treated as ordinary unknown keys and not block startup.
             if (!corrupt) userConfig.saveRaw("[neo4j]\nenabled=true\nuri='invalid'\ntimeout-seconds='broken'\n");
             var desktop = new com.selfanalyst.desktop.DesktopServer(config, null, server.eventStore(),
                     null, null, null, true, null, null, null, null,
                     userConfig, null);
             try {
-                server.configureRoutes(desktop::registerRoutes); server.start(); base = "http://localhost:" + server.port() + "/desktop/ontology";
+                server.configureRoutes(desktop::registerRoutes);
+                server.start();
+                base = "http://localhost:" + server.port() + "/desktop/ontology";
                 assertEquals(corrupt ? 503 : 200, request("GET", "/status", null, true).statusCode());
                 assertEquals(404, request("GET", "/neo4j/status", null, true).statusCode());
                 var status = client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + server.port() + "/desktop/status"))
                         .header("X-SelfAnalyst-Token", "ontology-test-token").GET().build(), HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, status.statusCode());
-                if (!corrupt) assertEquals(200, request("POST", "/entities", "{\"type\":\"project\",\"name\":\"Offline project\"}", true).statusCode());
-                else assertEquals("broken synthetic database", java.nio.file.Files.readString(config.memoryDir().resolve("ontology.db")));
-            } finally { desktop.shutdown(); server.stop(); }
+                if (!corrupt) {
+                    var ws = request("GET", "/workspace", null, true);
+                    assertEquals(200, ws.statusCode());
+                    assertFalse(json.readTree(ws.body()).path("llmAvailable").asBoolean());
+                    assertEquals(503, request("POST", "/clarify/start", "{}", true).statusCode());
+                } else {
+                    assertEquals("broken synthetic database", java.nio.file.Files.readString(config.memoryDir().resolve("ontology.db")));
+                }
+            } finally {
+                desktop.shutdown();
+                server.stop();
+            }
         }
     }
-    @Test void realAuthenticationCrudCorrectionsPaginationAndErrors() throws Exception {
+
+    @Test void workspaceClarificationAssignDismissUndoAndErrors() throws Exception {
         EventServer server = new EventServer(root.resolve("events"), 0, "ontology-test-token");
-        Entity a = new Entity("a", "activity", "Project A", "", List.of(), "wiki", "entry", Instant.EPOCH, Instant.EPOCH.plusSeconds(3600), List.of(), Map.of());
-        try (var ontology = new OntologyService(new OntologyStore(root.resolve("ontology.db")), () -> new Snapshot(List.of(a), List.of(), Map.of()))) {
-            server.configureRoutes(new DesktopOntologyController(ontology)::register); server.start(); base = "http://localhost:" + server.port() + "/desktop/ontology";
-            assertEquals(401, request("GET", "/entities", null, false).statusCode());
-            assertEquals(401, request("POST", "/entities", "{}", false).statusCode());
-            var created = request("POST", "/entities", "{\"type\":\"project\",\"name\":\"Project A\",\"aliases\":[]}", true);
-            assertEquals(200, created.statusCode()); String id = json.readTree(created.body()).path("id").asText();
-            var detail = request("GET", "/entities/" + id, null, true); assertEquals(200, detail.statusCode());
-            assertEquals(1, json.readTree(detail.body()).path("relations").path("total").asInt());
-            assertEquals(200, request("POST", "/relations", json.writeValueAsString(Map.of("subject", "a", "predicate", "relatedTo", "object", id, "action", "reject")), true).statusCode());
-            assertEquals(200, request("POST", "/rebuild", "{}", true).statusCode());
-            assertEquals(0, json.readTree(request("GET", "/entities/" + id, null, true).body()).path("relations").path("total").asInt());
-            assertEquals(400, request("POST", "/entities", "{invalid", true).statusCode());
-            assertEquals(400, request("GET", "/entities?start=bad", null, true).statusCode());
-            assertEquals(400, request("GET", "/entities?limit=101", null, true).statusCode());
-            assertEquals(400, request("POST", "/merge", json.writeValueAsString(Map.of("from", id, "to", id)), true).statusCode());
-            String id2 = json.readTree(request("POST", "/entities", "{\"type\":\"project\",\"name\":\"Target\"}", true).body()).path("id").asText();
-            assertEquals(200, request("POST", "/merge", json.writeValueAsString(Map.of("from", id, "to", id2)), true).statusCode());
-            assertEquals(id2, json.readTree(request("GET", "/entities/" + id, null, true).body()).path("entity").path("id").asText());
-            assertEquals(200, request("DELETE", "/entities/" + id2, null, true).statusCode());
+        Entity a1 = new Entity("a1", "activity", "FOAF research", "", List.of(), "wiki", "e1",
+                Instant.parse("2026-12-25T02:00:00Z"), Instant.parse("2026-12-25T03:00:00Z"), List.of(), Map.of());
+        Entity a2 = new Entity("a2", "activity", "Chat sync", "", List.of(), "wiki", "e2",
+                Instant.parse("2026-12-25T04:00:00Z"), Instant.parse("2026-12-25T05:00:00Z"), List.of(), Map.of());
+
+        try (var ontology = new OntologyService(new OntologyStore(root.resolve("ontology.db")),
+                () -> new Snapshot(List.of(a1, a2), List.of(), Map.of("wiki", "current", "memory", "current")))) {
+            Entity proj = ontology.saveEntity(null, "project", "SelfAnalyst", "", List.of());
+            AtomicInteger llmCalls = new AtomicInteger();
+            String startJson = """
+                    {"questions":[{"id":"q1","category":"Cluster","prompt":"Classify?","activityIds":["a1","a2"],
+                    "options":[{"key":"ok","title":"Accept","description":"d","recommended":true},{"key":"no","title":"Skip","description":"d","recommended":false}]}]}
+                    """;
+            String proposalJson = """
+                    {"newProjects":[],"assignments":[{"activityId":"a1","projectId":"%s"}],
+                    "dismissedActivityIds":["a2"],"aliasAdditions":[{"projectId":"%s","alias":"FOAF"}],
+                    "newPreferences":["FOAF maps to SelfAnalyst"]}
+                    """.formatted(proj.id(), proj.id());
+            var clarification = new OntologyClarificationService(ontology, new OntologyClarificationService.LlmCompleter() {
+                @Override public boolean available() { return true; }
+                @Override public String complete(String prompt, Duration timeout) {
+                    return llmCalls.getAndIncrement() == 0 ? startJson : proposalJson;
+                }
+            }, Lang.chinese());
+
+            server.configureRoutes(new DesktopOntologyController(ontology, clarification)::register);
+            server.start();
+            base = "http://localhost:" + server.port() + "/desktop/ontology";
+
+            // Authentication required
+            assertEquals(401, request("GET", "/workspace", null, false).statusCode());
+            assertEquals(401, request("POST", "/clarify/start", "{}", false).statusCode());
+
+            // Workspace returns pending items & llmAvailable=true
+            var ws1 = request("GET", "/workspace", null, true);
+            assertEquals(200, ws1.statusCode());
+            var wsNode = json.readTree(ws1.body());
+            assertTrue(wsNode.path("llmAvailable").asBoolean());
+            assertEquals(2, wsNode.path("pendingCount").asInt());
+
+            // Full clarification flow: start -> answer -> apply
+            var started = request("POST", "/clarify/start", "{}", true);
+            assertEquals(200, started.statusCode());
+            String sessionId = json.readTree(started.body()).path("sessionId").asText();
+
+            var answered = request("POST", "/clarify/" + sessionId + "/answer",
+                    json.writeValueAsString(Map.of("questionId", "q1", "optionKey", "ok", "freeText", "")), true);
+            assertEquals(200, answered.statusCode());
+            assertEquals(2, json.readTree(answered.body()).path("proposal").path("totalActivities").asInt());
+
+            var applied = request("POST", "/clarify/" + sessionId + "/apply", "{}", true);
+            assertEquals(200, applied.statusCode());
+            String undoToken = json.readTree(applied.body()).path("undoToken").asText();
+            String prefId = json.readTree(applied.body()).path("addedPreferences").get(0).path("id").asText();
+
+            var ws2 = json.readTree(request("GET", "/workspace", null, true).body());
+            assertEquals(0, ws2.path("pendingCount").asInt());
+            assertEquals(1, ws2.path("dismissedCount").asInt());
+            assertEquals(1, ws2.path("preferences").size());
+
+            // Single-item restore & assign triggers 409 on stale undo
+            assertEquals(200, request("POST", "/activities/a2/dismiss", "{\"dismissed\":false}", true).statusCode());
+            assertEquals(409, request("POST", "/clarify/undo", json.writeValueAsString(Map.of("undoToken", undoToken)), true).statusCode());
+
+            // Assign a2 to proj & delete preference
+            assertEquals(200, request("POST", "/activities/a2/assign", json.writeValueAsString(Map.of("projectId", proj.id())), true).statusCode());
+            assertEquals(200, request("DELETE", "/preferences/" + prefId, null, true).statusCode());
+            assertEquals(0, json.readTree(request("GET", "/workspace", null, true).body()).path("preferences").size());
+
+            // Invalid payload -> 400
+            assertEquals(400, request("POST", "/activities/a1/assign", "{bad", true).statusCode());
+
+            // Closed ontology -> 503 without leaking filesystem path
             ontology.close();
-            var unavailable = request("GET", "/entities", null, true);
-            assertEquals(503, unavailable.statusCode()); assertFalse(unavailable.body().contains(root.toString()));
-        } finally { server.stop(); }
+            var unavailable = request("GET", "/workspace", null, true);
+            assertEquals(503, unavailable.statusCode());
+            assertFalse(unavailable.body().contains(root.toString()));
+        } finally {
+            server.stop();
+        }
     }
 }

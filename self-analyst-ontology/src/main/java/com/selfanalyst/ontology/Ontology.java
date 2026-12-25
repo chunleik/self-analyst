@@ -11,11 +11,25 @@ public final class Ontology {
     private Ontology() {}
     public static final Set<String> TYPES = Set.of("project", "activity", "application", "topic", "goal", "pattern", "improvement");
     public static final Set<String> EDITABLE = Set.of("project", "topic");
+    public static final int MAX_PREFERENCES = 50;
+    public static final int MAX_DISMISSED = 50000;
+
+    public static final class UndoConflictException extends IllegalStateException {
+        public UndoConflictException(String message) { super(message); }
+    }
 
     public record Evidence(String ref, String text, boolean available) {
         public Evidence {
             ref = required(ref, 512, "evidence reference");
             text = bounded(text, 800, "evidence text");
+        }
+    }
+
+    public record PreferenceRule(String id, String rule, Instant createdAt) {
+        public PreferenceRule {
+            id = required(id, 128, "preference id");
+            rule = required(rule, 200, "preference rule");
+            createdAt = Objects.requireNonNull(createdAt, "createdAt");
         }
     }
 
@@ -84,15 +98,27 @@ public final class Ontology {
         public static Snapshot empty() { return new Snapshot(List.of(), List.of(), Map.of("wiki", "unavailable", "memory", "unavailable")); }
     }
 
-    public record UserState(Map<String, Entity> entities, Map<String, Decision> decisions, Map<String, String> redirects) {
+    public record UserState(Map<String, Entity> entities, Map<String, Decision> decisions, Map<String, String> redirects,
+                            Set<String> dismissedActivities, List<PreferenceRule> preferences) {
         public UserState {
             entities = Map.copyOf(entities); decisions = Map.copyOf(decisions); redirects = Map.copyOf(redirects);
-            if (entities.size() > 10000 || decisions.size() > 100000 || redirects.size() > 100000) throw new IllegalArgumentException("User data exceeds budget");
+            dismissedActivities = dismissedActivities == null ? Set.of() : Set.copyOf(dismissedActivities);
+            preferences = preferences == null ? List.of() : List.copyOf(preferences);
+            if (entities.size() > 10000 || decisions.size() > 100000 || redirects.size() > 100000
+                    || dismissedActivities.size() > MAX_DISMISSED || preferences.size() > MAX_PREFERENCES) {
+                throw new IllegalArgumentException("User data exceeds budget");
+            }
             for (var entry : entities.entrySet()) {
                 if (!entry.getKey().equals(entry.getValue().id()) || !entry.getValue().editable()) throw new IllegalArgumentException("Invalid user entity");
             }
             for (var entry : decisions.entrySet()) {
                 if (!entry.getKey().equals(entry.getValue().key())) throw new IllegalArgumentException("Invalid user decision identity");
+            }
+            for (String dismissed : dismissedActivities) required(dismissed, 256, "dismissed activity");
+            Set<String> prefIds = new HashSet<>();
+            for (PreferenceRule pref : preferences) {
+                Objects.requireNonNull(pref, "preference");
+                if (!prefIds.add(pref.id())) throw new IllegalArgumentException("Duplicate preference id");
             }
             for (String id : redirects.keySet()) {
                 if (entities.containsKey(id)) throw new IllegalArgumentException("Redirect masks existing entity");
@@ -105,8 +131,74 @@ public final class Ontology {
                 if (!entities.containsKey(target)) throw new IllegalArgumentException("Dangling entity redirect");
             }
         }
-        public static UserState empty() { return new UserState(Map.of(), Map.of(), Map.of()); }
+        public static UserState empty() { return new UserState(Map.of(), Map.of(), Map.of(), Set.of(), List.of()); }
     }
+
+    public record NewProjectSpec(String clientKey, String name, String description, List<String> aliases) {
+        public NewProjectSpec {
+            clientKey = bounded(clientKey, 128, "clientKey").strip();
+            name = required(name, 300, "name");
+            description = bounded(description, 2000, "description");
+            aliases = aliases == null ? List.of() : aliases.stream().map(a -> required(a, 200, "alias")).distinct().toList();
+            if (aliases.size() > 30) throw new IllegalArgumentException("Too many aliases");
+        }
+    }
+
+    public record AliasAddition(String projectId, String alias) {
+        public AliasAddition {
+            projectId = required(projectId, 256, "projectId");
+            alias = required(alias, 200, "alias");
+        }
+    }
+
+    public record ActivityDecision(String activityId, String action, String projectId) {
+        public ActivityDecision {
+            activityId = required(activityId, 256, "activityId");
+            action = required(action, 32, "action");
+            if (!Set.of("assign", "reject", "dismiss", "restore").contains(action)) {
+                throw new IllegalArgumentException("Invalid batch activity action");
+            }
+            projectId = bounded(projectId, 256, "projectId").strip();
+            if (Set.of("assign", "reject").contains(action) && projectId.isEmpty()) {
+                throw new IllegalArgumentException("Missing projectId for action " + action);
+            }
+        }
+    }
+
+    public record BatchPlan(List<NewProjectSpec> newProjects, List<AliasAddition> aliasAdditions,
+                            List<ActivityDecision> activityDecisions, List<String> newPreferences) {
+        public BatchPlan {
+            newProjects = newProjects == null ? List.of() : List.copyOf(newProjects);
+            aliasAdditions = aliasAdditions == null ? List.of() : List.copyOf(aliasAdditions);
+            activityDecisions = activityDecisions == null ? List.of() : List.copyOf(activityDecisions);
+            newPreferences = newPreferences == null ? List.of() : newPreferences.stream()
+                    .filter(Objects::nonNull).map(String::strip).filter(s -> !s.isEmpty()).distinct().toList();
+            if (newProjects.size() > 20 || aliasAdditions.size() > 100 || activityDecisions.size() > 200 || newPreferences.size() > 20) {
+                throw new IllegalArgumentException("Batch plan exceeds budget");
+            }
+        }
+    }
+
+    public record BatchResult(String undoToken, List<Entity> createdProjects, int assignedCount,
+                              int dismissedCount, int skippedCount, List<PreferenceRule> addedPreferences) {
+        public BatchResult {
+            undoToken = required(undoToken, 128, "undoToken");
+            createdProjects = createdProjects == null ? List.of() : List.copyOf(createdProjects);
+            addedPreferences = addedPreferences == null ? List.of() : List.copyOf(addedPreferences);
+        }
+    }
+
+    public record WorkspaceProject(String id, String name, String description, List<String> aliases,
+                                   String source, int activityCount, int dayCount, String goal) {}
+
+    public record WorkspaceActivity(String id, String title, String description, Instant start, Instant end,
+                                    String periodMeaning, List<String> apps, List<Evidence> evidence,
+                                    String status, String projectId, String projectName,
+                                    List<String> candidateProjectIds, boolean dismissed) {}
+
+    public record WorkspaceView(List<WorkspaceProject> projects, List<WorkspaceActivity> activities,
+                                int pendingCount, int dismissedCount, List<PreferenceRule> preferences,
+                                Map<String, String> coverage, String periodMeaning) {}
 
     public record Page<T>(List<T> items, int offset, int limit, int total, boolean hasMore, Map<String, String> coverage) {}
     public record Relation(Assertion assertion, Entity other) {}

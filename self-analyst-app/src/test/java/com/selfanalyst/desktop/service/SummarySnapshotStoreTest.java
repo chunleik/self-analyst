@@ -58,4 +58,52 @@ class SummarySnapshotStoreTest {
         Files.writeString(tempDir.resolve(SummarySnapshotStore.FILE_NAME), "{not-json");
         assertTrue(store.load().isEmpty());
     }
+
+    @Test
+    void roundTripPersistsRepairTargetInstantsAsIsoStrings() throws Exception {
+        Instant start = Instant.parse("2026-12-24T20:00:00Z");
+        Instant end = Instant.parse("2026-12-25T04:00:00Z");
+        var rootTarget = new com.selfanalyst.wiki.WikiRepairService.Target(
+                "half-1", com.selfanalyst.wiki.WikiLevel.HALF_DAY, start, end, "Asia/Shanghai", 2L);
+        var childTarget = new com.selfanalyst.wiki.WikiRepairService.Target(
+                "hour-1", com.selfanalyst.wiki.WikiLevel.HOUR, start, start.plusSeconds(3600), "Asia/Shanghai", 1L);
+        SummarySnapshot snapshot = new SummarySnapshot(
+                Instant.parse("2026-12-25T05:57:26Z").toString(),
+                "fp-repair",
+                Map.of("headline", "当前活动"),
+                List.of(Map.of(
+                        "key", "morning",
+                        "label", "上午",
+                        "summaryStatus", Map.of(
+                                "state", "failed",
+                                "repairTarget", rootTarget,
+                                "dependencies", List.of(Map.of(
+                                        "state", "failed",
+                                        "repairTarget", childTarget))))),
+                Map.of("type", "empty"),
+                com.selfanalyst.events.statistics.ActivityStatistics.VERSION,
+                com.selfanalyst.events.statistics.ActivityCalendar.VERSION,
+                "Asia/Shanghai");
+
+        SummarySnapshotStore writer = new SummarySnapshotStore(tempDir);
+        assertTrue(writer.save(snapshot));
+
+        String raw = Files.readString(tempDir.resolve(SummarySnapshotStore.FILE_NAME));
+        assertTrue(raw.contains("\"periodStart\" : \"2026-12-24T20:00:00Z\""));
+        assertTrue(raw.contains("\"periodEnd\" : \"2026-12-25T04:00:00Z\""));
+
+        SummarySnapshotStore reader = new SummarySnapshotStore(tempDir);
+        SummarySnapshot loaded = reader.load(java.time.ZoneId.of("Asia/Shanghai")).orElseThrow();
+        Map<?, ?> status = (Map<?, ?>) loaded.timeline().get(0).get("summaryStatus");
+        Map<?, ?> restoredRoot = (Map<?, ?>) status.get("repairTarget");
+        assertEquals("half-1", restoredRoot.get("entryId"));
+        assertEquals("HALF_DAY", restoredRoot.get("level"));
+        assertEquals("2026-12-24T20:00:00Z", restoredRoot.get("periodStart"));
+        assertEquals("2026-12-25T04:00:00Z", restoredRoot.get("periodEnd"));
+        assertEquals(2, ((Number) restoredRoot.get("revision")).intValue());
+        List<?> deps = (List<?>) status.get("dependencies");
+        Map<?, ?> restoredChild = (Map<?, ?>) ((Map<?, ?>) deps.get(0)).get("repairTarget");
+        assertEquals("hour-1", restoredChild.get("entryId"));
+        assertEquals("2026-12-24T21:00:00Z", restoredChild.get("periodEnd"));
+    }
 }

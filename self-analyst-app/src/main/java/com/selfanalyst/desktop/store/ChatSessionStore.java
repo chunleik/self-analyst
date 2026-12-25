@@ -114,6 +114,8 @@ public class ChatSessionStore implements AutoCloseable {
     private boolean closed;
     private final ChatImageStore images;
     public ChatImageStore images() { return images; }
+    private final ChatFileStore files;
+    public ChatFileStore files() { return files; }
     private java.util.function.Consumer<String> documentDeletion = ignored -> {};
 
     @FunctionalInterface
@@ -329,6 +331,7 @@ public class ChatSessionStore implements AutoCloseable {
         migrateLegacyIfNeeded();
         this.ftsEnabled = openWithCorruptionRecovery();
         this.images = new ChatImageStore(this, memoryDir);
+        this.files = new ChatFileStore(this, memoryDir);
     }
 
     /** Open the production store with a process-wide exclusive writer lease. */
@@ -484,6 +487,7 @@ public class ChatSessionStore implements AutoCloseable {
      */
     private static boolean initializeSchema(Connection conn) throws SQLException {
         ChatImageStore.schema(conn);
+        ChatFileStore.schema(conn);
         try (Statement statement = conn.createStatement()) {
             statement.execute("""
                     CREATE TABLE IF NOT EXISTS metadata(
@@ -1068,6 +1072,7 @@ public class ChatSessionStore implements AutoCloseable {
                         message.contextSnapshot = parseJson(rows.getString("context_snapshot"));
                         message.suggestedTasks = parseJsonList(rows.getString("suggested_tasks"));
                         message.images = ChatImageStore.list(conn, id, message.id);
+                        message.files = ChatFileStore.list(conn, id, message.id);
                         session.messages.add(message);
                     }
                 }
@@ -1081,7 +1086,10 @@ public class ChatSessionStore implements AutoCloseable {
         normalizeSessionForWrite(session);
         transaction("write chat session " + session.id, conn -> {
             writeSessionRows(conn, session);
-            for (Message message : session.messages) ChatImageStore.bind(conn, session.id, message);
+            for (Message message : session.messages) {
+                ChatImageStore.bind(conn, session.id, message);
+                ChatFileStore.bind(conn, session.id, message);
+            }
             incrementGeneration(conn);
             setMetadata(conn, "active_session_id",
                     makeActive ? session.id : metadata(conn, "active_session_id"));
@@ -1090,6 +1098,7 @@ public class ChatSessionStore implements AutoCloseable {
 
     private void commitDeleteMutation(String id, String activeAfter) {
         images.deleteSession(id);
+        files.deleteSession(id);
         transaction("delete chat session " + id, conn -> {
             try (PreparedStatement statement = conn.prepareStatement(
                     "DELETE FROM sessions WHERE id = ?")) {
@@ -1149,6 +1158,7 @@ public class ChatSessionStore implements AutoCloseable {
             throw new IllegalStateException("No pending deletion intent for session " + id);
         }
         images.deleteSession(id);
+        files.deleteSession(id);
         boolean previousRecovery = recoveringDeletions;
         recoveringDeletions = true;
         try (Connection conn = connect()) {
@@ -1862,6 +1872,7 @@ public class ChatSessionStore implements AutoCloseable {
         copy.role = incoming.role;
         copy.content = incoming.content;
         copy.imageIds = incoming.imageIds == null ? null : new ArrayList<>(incoming.imageIds);
+        copy.fileIds = incoming.fileIds == null ? null : new ArrayList<>(incoming.fileIds);
         copy.status = incoming.status;
         copy.error = incoming.error;
         copy.contextSnapshot = incoming.contextSnapshot;
@@ -2134,6 +2145,10 @@ public class ChatSessionStore implements AutoCloseable {
         public List<String> imageIds;
         @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
         public List<ChatImageStore.Image> images = List.of();
+        @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
+        public List<String> fileIds;
+        @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+        public List<ChatFileStore.Attachment> files = List.of();
         public String id;
         public String role;            // user | assistant | system
         public String content;
@@ -2206,6 +2221,7 @@ public class ChatSessionStore implements AutoCloseable {
     public synchronized void close() {
         if (closed) return;
         images.close();
+        files.close();
         closed = true;
         IOException failure = null;
         if (writerLock != null) {

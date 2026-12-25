@@ -683,3 +683,35 @@ test('budget-paused half-day repair is visible before the collapsed details and 
   assert.match(beforeDetails, /repair.openDependency · 12:00–04:00 &lt;test&gt;/);
   assert.doesNotMatch(beforeDetails, /<test>|data-dependency-idx="2"|timeline-entry expanded/);
 });
+
+test('auto-retryable history states show specific reason and next retry time before collapsed details without duplication', () => {
+  const cases = [
+    ['interrupted', 'timeline.historyInterrupted'],
+    ['transport', 'timeline.historyTransport'],
+    ['timeout', 'timeline.historyTimeout'],
+  ];
+  for (const [progressState, expectedKey] of cases) {
+    const sandbox = createSandbox({ timeline: [{ label: '上午', headline: '应用统计', source: 'wiki-partial',
+      incomplete: true, partialSummaries: [{ periodLabel: '12-25 10:00 – 12-25 11:00', summary: '小时摘要' }],
+      summaryStatus: { state: 'failed', dependencies: [], generationProgress: {
+        state: progressState, calls: 1, maxCalls: 12, tokens: 10235, maxTokens: 256000,
+        nextRetryAt: '2026-12-25T04:04:09Z'
+      } } }] });
+    sandbox.renderTimeline();
+    const html = sandbox.timeline.innerHTML;
+    const [beforeDetails, afterDetails] = html.split('<div class="timeline-entry-detail">');
+    assert.ok(beforeDetails.includes(expectedKey), progressState);
+    assert.doesNotMatch(beforeDetails, /timeline\.historyFailed/);
+    assert.ok(beforeDetails.includes('timeline.historyRetryAt'), progressState);
+    assert.equal(html.split('timeline.historyRetryAt').length - 1, 1);
+    assert.doesNotMatch(afterDetails, /timeline\.historyRetryAt/);
+  }
+  const paused = createSandbox({ timeline: [{ label: '上午', headline: '应用统计', source: 'local',
+    incomplete: true, partialSummaries: [],
+    summaryStatus: { state: 'pending', dependencies: [], generationProgress: {
+      state: 'period_budget', calls: 12, maxCalls: 12, tokens: 256000, maxTokens: 256000,
+      nextRetryAt: '9999-12-31T00:00:00Z'
+    } } }] });
+  paused.renderTimeline();
+  assert.doesNotMatch(paused.timeline.innerHTML, /timeline\.historyRetryAt/);
+});

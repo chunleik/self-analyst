@@ -35,6 +35,15 @@ function cacheDom() {
     chatSendBtn: $("#chat-send-btn"),
     // Chat Tab
     tabChat: $("#tab-chat"),
+    chatTabLayout: $(".chat-tab-layout"),
+    chatSessionSidebar: $("#chat-session-sidebar"),
+    chatContextPanel: $("#chat-context-panel"),
+    chatDrawerBackdrop: $("#chat-drawer-backdrop"),
+    chatSessionsToggleBtn: $("#chat-sessions-toggle-btn"),
+    chatContextToggleBtn: $("#chat-context-toggle-btn"),
+    chatSidebarCloseBtn: $("#chat-sidebar-close-btn"),
+    chatContextCloseBtn: $("#chat-context-close-btn"),
+    chatSessionsUnreadDot: $("#chat-sessions-unread-dot"),
     // Knowledge tab
     knowledgeNavTab: $('[data-tab="knowledge"]'),
     // Files tab

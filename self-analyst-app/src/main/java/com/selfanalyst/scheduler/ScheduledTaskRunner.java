@@ -90,6 +90,8 @@ final class ScheduledTaskRunner {
     private final Duration busyGraceWindow;
     private final Duration runTimeout;
     private final Consumer<String> onSessionDelivered;
+    private final Object busyWaitMonitor = new Object();
+    private long gateReleaseEpoch = 0L;
 
     ScheduledTaskRunner(
             ScheduledTaskStore store,
@@ -127,6 +129,7 @@ final class ScheduledTaskRunner {
 
             ScheduledRunOutcome outcome = null;
             while (!activeRun.cancelledFlag().get()) {
+                long epochBefore = currentGateReleaseEpoch();
                 ScheduledRunRequest req = new ScheduledRunRequest(
                         task.id(), run.id(), task.prompt(), task.allowedMcpTools(),
                         runTimeout, activeRun.cancelledFlag(), activeRun::setInterruptHandle);
@@ -142,7 +145,7 @@ final class ScheduledTaskRunner {
                     return;
                 }
                 try {
-                    Thread.sleep(Math.max(5L, busyPollInterval.toMillis()));
+                    awaitGateReleaseOrInterval(epochBefore, activeRun);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     activeRun.cancel();
@@ -191,6 +194,28 @@ final class ScheduledTaskRunner {
                     null, null, null, "scheduled_run_failed",
                     Objects.toString(failure.getMessage(), failure.getClass().getSimpleName()),
                     clock.instant(), pauseAfter);
+        }
+    }
+
+    void notifyChatGateReleased() {
+        synchronized (busyWaitMonitor) {
+            gateReleaseEpoch++;
+            busyWaitMonitor.notifyAll();
+        }
+    }
+
+    private long currentGateReleaseEpoch() {
+        synchronized (busyWaitMonitor) {
+            return gateReleaseEpoch;
+        }
+    }
+
+    private void awaitGateReleaseOrInterval(long epochBefore, ActiveRun activeRun) throws InterruptedException {
+        long waitMs = Math.max(5L, busyPollInterval.toMillis());
+        synchronized (busyWaitMonitor) {
+            if (gateReleaseEpoch == epochBefore && !activeRun.cancelledFlag().get()) {
+                busyWaitMonitor.wait(waitMs);
+            }
         }
     }
 

@@ -520,6 +520,8 @@ function createChatSession(opts) {
 function deleteChatSession(id) {
   return api.deleteSession(id).then(function (resp) {
     if (typeof clearChatImages === "function") clearChatImages(id, true);
+    if (typeof revokeChatSessionImageBlobs === "function") revokeChatSessionImageBlobs(id);
+    if (typeof clearChatFiles === "function") clearChatFiles(id, true);
     noteChatSessionMutation();
     state.chatSessions = state.chatSessions.filter(function (s) { return s.id !== id; });
     if (state.chatSessionSearchResults) {
@@ -670,6 +672,153 @@ function getLatestAssistantTurnIndex(messages) {
   return -1;
 }
 
+// ---- Responsive Panel Drawers (SPEC-CHAT-TAB-002) ----
+
+var chatPanelDrawersBound = false;
+
+function isChatDrawerMode(panel) {
+  var breakpoint = panel === "sessions" ? 900 : 1100;
+  if (typeof window === "undefined") return false;
+  if (typeof window.matchMedia === "function") {
+    try {
+      return !!window.matchMedia("(max-width: " + breakpoint + "px)").matches;
+    } catch (ignored) {}
+  }
+  return typeof window.innerWidth === "number" && window.innerWidth <= breakpoint;
+}
+
+function getChatTabLayoutElement() {
+  if (state && state.dom && state.dom.chatTabLayout) return state.dom.chatTabLayout;
+  if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+    return document.querySelector(".chat-tab-layout");
+  }
+  return null;
+}
+
+function syncChatDrawerState() {
+  var layout = getChatTabLayoutElement();
+  var dom = (state && state.dom) || {};
+  var repairMode = !!(layout && layout.classList && layout.classList.contains("has-summary-repair"));
+  if (state.chatDrawerOpen === "sessions" && !isChatDrawerMode("sessions")) {
+    state.chatDrawerOpen = null;
+    state.chatDrawerReturnFocus = null;
+  } else if (state.chatDrawerOpen === "context" && (!isChatDrawerMode("context") || repairMode)) {
+    state.chatDrawerOpen = null;
+    state.chatDrawerReturnFocus = null;
+  }
+  var sessionsOpen = state.chatDrawerOpen === "sessions";
+  var contextOpen = state.chatDrawerOpen === "context";
+  if (layout && layout.classList) {
+    layout.classList.toggle("sessions-drawer-open", sessionsOpen);
+    layout.classList.toggle("context-drawer-open", contextOpen);
+  }
+  if (dom.chatSessionsToggleBtn) {
+    var sessionsLabel = typeof t === "function"
+      ? t(sessionsOpen ? "chat.closeSessionsDrawer" : "chat.openSessionsDrawer")
+      : "";
+    if (typeof dom.chatSessionsToggleBtn.setAttribute === "function") {
+      dom.chatSessionsToggleBtn.setAttribute("aria-expanded", String(sessionsOpen));
+      if (sessionsLabel) dom.chatSessionsToggleBtn.setAttribute("aria-label", sessionsLabel);
+    }
+    if (sessionsLabel) dom.chatSessionsToggleBtn.title = sessionsLabel;
+  }
+  if (dom.chatContextToggleBtn) {
+    var contextLabel = typeof t === "function"
+      ? t(contextOpen ? "chat.closeContextDrawer" : "chat.openContextDrawer")
+      : "";
+    if (typeof dom.chatContextToggleBtn.setAttribute === "function") {
+      dom.chatContextToggleBtn.setAttribute("aria-expanded", String(contextOpen));
+      if (contextLabel) dom.chatContextToggleBtn.setAttribute("aria-label", contextLabel);
+    }
+    if (contextLabel) dom.chatContextToggleBtn.title = contextLabel;
+  }
+  if (dom.chatSessionsUnreadDot) {
+    var hasUnread = Array.isArray(state.scheduledUnreadSessions)
+      && state.scheduledUnreadSessions.length > 0;
+    dom.chatSessionsUnreadDot.hidden = !hasUnread;
+  }
+}
+
+function openChatPanelDrawer(panel, triggerEl) {
+  if (panel !== "sessions" && panel !== "context") return false;
+  if (!isChatDrawerMode(panel)) return false;
+  var layout = getChatTabLayoutElement();
+  if (panel === "context" && layout && layout.classList && layout.classList.contains("has-summary-repair")) {
+    return false;
+  }
+  var dom = (state && state.dom) || {};
+  state.chatDrawerOpen = panel;
+  state.chatDrawerReturnFocus = triggerEl || (
+    panel === "sessions" ? dom.chatSessionsToggleBtn : dom.chatContextToggleBtn
+  ) || null;
+  syncChatDrawerState();
+  var focusTarget = panel === "sessions"
+    ? (dom.chatSessionSearchInput || dom.chatSidebarCloseBtn || dom.newChatSessionBtn)
+    : dom.chatContextCloseBtn;
+  if (focusTarget && typeof focusTarget.focus === "function") {
+    focusTarget.focus();
+  }
+  return true;
+}
+
+function closeChatPanelDrawer(options) {
+  var closedPanel = state.chatDrawerOpen;
+  if (!closedPanel) return false;
+  var returnFocus = state.chatDrawerReturnFocus;
+  state.chatDrawerOpen = null;
+  state.chatDrawerReturnFocus = null;
+  syncChatDrawerState();
+  var shouldRestore = !options || options.restoreFocus !== false;
+  if (shouldRestore && returnFocus && typeof returnFocus.focus === "function"
+      && isChatDrawerMode(closedPanel)) {
+    returnFocus.focus();
+  }
+  return true;
+}
+
+function toggleChatPanelDrawer(panel, triggerEl) {
+  if (state.chatDrawerOpen === panel) {
+    return closeChatPanelDrawer();
+  }
+  return openChatPanelDrawer(panel, triggerEl);
+}
+
+function bindChatPanelDrawers() {
+  if (chatPanelDrawersBound) return;
+  var dom = (state && state.dom) || {};
+  if (!dom.chatSessionsToggleBtn && !dom.chatContextToggleBtn) return;
+  chatPanelDrawersBound = true;
+  if (dom.chatSessionsToggleBtn) {
+    dom.chatSessionsToggleBtn.addEventListener("click", function () {
+      toggleChatPanelDrawer("sessions", dom.chatSessionsToggleBtn);
+    });
+  }
+  if (dom.chatContextToggleBtn) {
+    dom.chatContextToggleBtn.addEventListener("click", function () {
+      toggleChatPanelDrawer("context", dom.chatContextToggleBtn);
+    });
+  }
+  if (dom.chatSidebarCloseBtn) {
+    dom.chatSidebarCloseBtn.addEventListener("click", function () {
+      closeChatPanelDrawer();
+    });
+  }
+  if (dom.chatContextCloseBtn) {
+    dom.chatContextCloseBtn.addEventListener("click", function () {
+      closeChatPanelDrawer();
+    });
+  }
+  if (dom.chatDrawerBackdrop) {
+    dom.chatDrawerBackdrop.addEventListener("click", function () {
+      closeChatPanelDrawer();
+    });
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("resize", syncChatDrawerState);
+  }
+  syncChatDrawerState();
+}
+
 // ---- Render ----
 
 function renderChatTab() {
@@ -682,6 +831,7 @@ function renderChatTab() {
   if (typeof refreshChatDocuments === "function") refreshChatDocuments();
   if (typeof mountScheduledTaskCards === "function") mountScheduledTaskCards();
   if (typeof refreshSummaryRepair === "function") refreshSummaryRepair();
+  syncChatDrawerState();
 }
 
 function renderChatSessionList() {
@@ -689,6 +839,7 @@ function renderChatSessionList() {
   var search = state.chatSessionSearch || "";
   if (search && state.chatSessionSearchLoading) {
     list.innerHTML = '<div class="chat-session-empty">' + escHtml(t("chat.searching")) + '</div>';
+    syncChatDrawerState();
     return;
   }
   // Paged search is performed against the full server index, not just loaded rows.
@@ -696,6 +847,7 @@ function renderChatSessionList() {
 
   if (filtered.length === 0) {
     list.innerHTML = '<div class="chat-session-empty">' + escHtml(search ? t("chat.noMatch") : t("chat.emptyHint")) + '</div>';
+    syncChatDrawerState();
     return;
   }
 
@@ -730,6 +882,7 @@ function renderChatSessionList() {
       '</button>';
   }
   list.innerHTML = html;
+  syncChatDrawerState();
 
   // Click delegation: select session or delete
   list.onclick = function (e) {
@@ -756,6 +909,7 @@ function renderChatSessionList() {
       if (typeof markScheduledSessionRead === "function") markScheduledSessionRead(sid);
       api.setActiveSession(sid).catch(function () { /* best-effort pointer */ });
       var selected = getActiveChatSession();
+      closeChatPanelDrawer({ restoreFocus: false });
       renderChatTab();
       if (typeof restoreRepairComposer === "function") restoreRepairComposer(selected);
       ensureSessionMessagesLoaded(selected).then(renderChatTab).catch(renderChatTab);
@@ -853,6 +1007,7 @@ function renderLegacyChatThread() {
   if (typeof mountChatDocuments === "function") mountChatDocuments();
   if (typeof mountScheduledTaskCards === "function") mountScheduledTaskCards();
   if (typeof mountSummaryRepair === "function") mountSummaryRepair();
+  if (typeof hydrateChatMessageImages === "function") hydrateChatMessageImages();
   thread.scrollTop = thread.scrollHeight;
 
   // Bind retry buttons
@@ -954,7 +1109,8 @@ function requireChatExecutionResponse(executionRequest) {
 }
 
 function sendChatTabMessage(request) {
-  if (typeof chatImageLoading !== "undefined" && chatImageLoading) return Promise.resolve({ skipped: true });
+  if ((typeof chatImageLoading !== "undefined" && chatImageLoading) ||
+      (typeof chatFileLoading !== "undefined" && chatFileLoading)) return Promise.resolve({ skipped: true });
   if (state.chatSending) return Promise.resolve({ skipped: true });
   var originatingSessionId = state.activeChatSessionId;
   var deepChatRequest = request && request.source === "deep-chat";
@@ -964,7 +1120,9 @@ function sendChatTabMessage(request) {
     : String(input && input.value || "").trim();
   var imageDraftKey = typeof chatImageKey === "function" ? chatImageKey() : null;
   var imageDraft = typeof chatImageDraft === "function" ? chatImageDraft(imageDraftKey).slice() : [];
-  if (!text && !imageDraft.length) return Promise.resolve({ skipped: true });
+  var fileDraftKey = typeof chatFileKey === "function" ? chatFileKey() : imageDraftKey;
+  var fileDraft = typeof chatFileDraft === "function" ? chatFileDraft(fileDraftKey).slice() : [];
+  if (!text && !imageDraft.length && !fileDraft.length) return Promise.resolve({ skipped: true });
 
   var outcome = {
     message: null,
@@ -984,6 +1142,11 @@ function sendChatTabMessage(request) {
       delete chatImageDrafts.new;
       imageDraftKey = session.id;
     }
+    if (fileDraft.length && fileDraftKey === "new" && typeof chatFileDrafts !== "undefined") {
+      chatFileDrafts[session.id] = chatFileDrafts.new || fileDraft;
+      delete chatFileDrafts.new;
+      fileDraftKey = session.id;
+    }
     outcome.sessionId = session.id;
     return ensureSessionMessagesLoaded(session).then(function (loaded) {
       return typeof prepareSummaryRepairForChat === "function" ? prepareSummaryRepairForChat(loaded) : loaded;
@@ -994,9 +1157,15 @@ function sendChatTabMessage(request) {
     var pendingMsg = { role: "assistant", content: t("chat.thinking"), status: "pending" };
 
     // Persist user + pending assistant; adopt server-assigned ids into cache.
-    return (imageDraft.length ? uploadChatImages(session.id, imageDraft) : Promise.resolve([]))
-      .then(function (imageIds) {
+    return Promise.all([
+      imageDraft.length ? uploadChatImages(session.id, imageDraft) : Promise.resolve([]),
+      fileDraft.length && typeof uploadChatFiles === "function" ? uploadChatFiles(session.id, fileDraft) : Promise.resolve([]),
+    ])
+      .then(function (uploaded) {
+        var imageIds = uploaded[0];
+        var fileIds = uploaded[1];
         if (imageIds.length) userMsg.imageIds = imageIds;
+        if (fileIds.length) userMsg.fileIds = fileIds;
         return api.appendMessages(session.id, { messages: [userMsg, pendingMsg] });
       })
       .then(function (appended) {
@@ -1007,6 +1176,7 @@ function sendChatTabMessage(request) {
         session.composerDraft = "";
         if (input && state.activeChatSessionId === session.id) input.value = "";
         if (imageDraft.length) clearChatImages(imageDraftKey, true);
+        if (fileDraft.length && typeof clearChatFiles === "function") clearChatFiles(fileDraftKey, true);
         inputPersisted = true;
         outcome.inputPersisted = true;
         syncSessionMessageCache(session, [savedUser, savedPending]);
@@ -1077,6 +1247,7 @@ function sendChatTabMessage(request) {
   }).then(function () {
     state.chatSending = false;
     if (typeof refreshSummaryRepair === "function") refreshSummaryRepair(true);
+    if (typeof refreshScheduledTasks === "function") refreshScheduledTasks({ force: true });
     renderChatTab();
     return refreshChatSessionListIfNeeded().then(function () {
       renderChatTab();
@@ -1182,6 +1353,7 @@ function retryChatMessage(msgId, options) {
   }).then(function () {
     state.chatSending = false;
     if (typeof refreshSummaryRepair === "function") refreshSummaryRepair(true);
+    if (typeof refreshScheduledTasks === "function") refreshScheduledTasks({ force: true });
     renderChatTab();
     return refreshChatSessionListIfNeeded().then(function () {
       renderChatTab();

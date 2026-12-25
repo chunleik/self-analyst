@@ -484,7 +484,8 @@ public class DesktopAgentController {
         for (int i = 0; i < currentIndex; i++) {
             ChatSessionStore.Message visible = transcript.get(i);
             if (visible == null || ((visible.content == null || visible.content.isBlank())
-                    && (visible.images == null || visible.images.isEmpty()))) continue;
+                    && (visible.images == null || visible.images.isEmpty())
+                    && (visible.files == null || visible.files.isEmpty()))) continue;
             MsgRole role;
             if ("user".equals(visible.role)) {
                 role = MsgRole.USER;
@@ -494,10 +495,13 @@ public class DesktopAgentController {
             } else {
                 continue;
             }
+            String historicalText = "user".equals(visible.role)
+                    ? SelfAnalystAgent.combineUserInputWithFiles(visible.content, session.id, visible.files, null)
+                    : visible.content;
             Msg.Builder builder = Msg.builder()
                     .name(visible.role)
                     .role(role)
-                    .content(SelfAnalystAgent.imageContent(visible.content, session.id, visible.images));
+                    .content(SelfAnalystAgent.imageContent(historicalText, session.id, visible.images));
             if (ChatSessionStore.isGeneratedMessageId(visible.id)) builder.id(visible.id);
             history.add(builder.build());
         }
@@ -522,7 +526,7 @@ public class DesktopAgentController {
         return new SelfAnalystAgent.PersistedDesktopTurn(
                 current.content != null ? current.content : "",
                 current.contextSnapshot,
-                history, managed, current.images);
+                history, managed, current.images, current.files);
     }
 
     private static final class InvalidChatTurnException extends IllegalArgumentException {

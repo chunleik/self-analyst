@@ -252,7 +252,12 @@ test('integrated controls expose safe labels, inline errors, hidden picker, and 
   const { bar, previews, input, add, composer } = installBar(box);
   await box.addChatImages([file('one')]);
   assert.match(bar.innerHTML, /type="file"[^>]*hidden/);
+  assert.match(bar.innerHTML, /class="btn btn-outline chat-image-add-btn"[^>]*data-add-image/);
+  assert.match(bar.innerHTML, /<svg[^>]*aria-hidden="true"/);
+  assert.match(bar.innerHTML, /<span class="chat-image-add-label">chat.addImage<\/span>/);
   assert.match(bar.innerHTML, /aria-label="chat.addImage"/);
+  assert.match(previews.innerHTML, /class="chat-image-preview\b/);
+  assert.match(previews.innerHTML, /class="chat-image-remove-btn"[^>]*data-remove-image="0"/);
   assert.match(previews.innerHTML, /aria-label="chat.removeImage 1"/);
   assert.doesNotMatch(bar.innerHTML, /<details|chat.imageHelp|<img/);
   assert.doesNotMatch(bar.innerHTML, /data-send-images/);
@@ -300,4 +305,39 @@ test('pasted images render directly in the upper preview region without uploadin
   box.removeChatImage(box.chatImageKey(), 0);
   assert.equal(previews.hidden, true);
   assert.equal(box.document.activeElement, bar.querySelector('[data-add-image]'));
+});
+
+test('managed desktop mode hydrates sent images via authenticated fetch cache and revokes on delete', async () => {
+  const { box, revoked } = setup();
+  const fetched = [];
+  const sid = 'a'.repeat(32);
+  const imgUrl = `/desktop/chat/sessions/${sid}/images/${'b'.repeat(32)}`;
+  const imgNode = {
+    attrs: { 'data-chat-image-src': imgUrl },
+    alt: '',
+    get src() { return this.attrs.src || ''; },
+    set src(value) { this.attrs.src = value; },
+    getAttribute(name) { return this.attrs[name] || null; },
+  };
+  box.window = { __SELF_ANALYST_DESKTOP__: true };
+  box.fetch = async (url) => {
+    fetched.push(url);
+    return { ok: true, blob: async () => ({ name: 'fetched-img' }) };
+  };
+  box.document.querySelectorAll = (selector) => selector.includes('data-chat-image-src') ? [imgNode] : [];
+
+  const htmlBefore = box.chatImageHtml({ images: [{ url: imgUrl }] });
+  assert.doesNotMatch(htmlBefore, /\ssrc="/, 'desktop mode must not emit unauthenticated src');
+  assert.match(htmlBefore, new RegExp(`data-chat-image-src="${imgUrl}"`));
+
+  box.hydrateChatMessageImages();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(fetched, [imgUrl]);
+  assert.equal(imgNode.src, 'blob:fetched-img');
+
+  const htmlAfter = box.chatImageHtml({ images: [{ url: imgUrl }] });
+  assert.match(htmlAfter, /src="blob:fetched-img"/);
+
+  box.revokeChatSessionImageBlobs(sid);
+  assert.deepEqual(revoked, ['blob:fetched-img']);
 });

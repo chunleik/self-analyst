@@ -1,13 +1,27 @@
 "use strict";
 
-var knowledge = { mounted: false, offset: 0, detailOffset: 0, selected: null, items: [], generation: 0, detailGeneration: 0, menuId: 0 };
+var knowledge = {
+  mounted: false,
+  generation: 0,
+  mode: "project",
+  selectedProjectId: "all",
+  showRules: false,
+  showDismissed: false,
+  workspace: null,
+  undoToken: null,
+  popover: null,
+  drawer: { open: false, session: null, revisitIndex: -1, busy: false, error: "" }
+};
 
 function ontologyRequest(path, method, body) {
   return fetch(API_BASE + "/desktop/ontology" + path, {
-    method: method || "GET", credentials: "same-origin",
+    method: method || "GET",
+    credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body)
-  }).then(function (response) { return chatJsonResponse(response, t("ontology.error.unavailable")); });
+  }).then(function (response) {
+    return chatJsonResponse(response, t("ontology.error.unavailable"));
+  });
 }
 
 function knowledgeNode(tag, text, className) {
@@ -16,491 +30,729 @@ function knowledgeNode(tag, text, className) {
   if (className) node.className = className;
   return node;
 }
-function knowledgeButton(key, action, className) {
-  var button = knowledgeNode("button", t(key), className || "btn btn-outline");
-  button.type = "button"; button.addEventListener("click", action); return button;
+
+function knowledgeButton(label, action, className) {
+  var btn = knowledgeNode("button", label, className || "btn btn-outline");
+  btn.type = "button";
+  btn.addEventListener("click", action);
+  return btn;
 }
-function knowledgeField(parent, key, input, className) {
-  var label = knowledgeNode("label", null, "knowledge-field" + (className ? " " + className : ""));
-  label.append(knowledgeNode("span", t(key)), input); parent.append(label); return input;
-}
-function knowledgeSelect(options) {
-  var select = knowledgeNode("select");
-  options.forEach(function (item) { var option = knowledgeNode("option", t(item[1])); option.value = item[0]; select.append(option); });
-  return select;
-}
-function knowledgeCloseMenu(restoreFocus) {
-  var menu = knowledge.openMenu;
-  if (!menu) return;
-  menu.panel.hidden = true; menu.trigger.setAttribute("aria-expanded", "false");
-  knowledge.openMenu = null;
-  if (restoreFocus) menu.trigger.focus();
-}
-function knowledgeMenu(key, entries) {
-  var root = knowledgeNode("div", null, "knowledge-menu");
-  var trigger = knowledgeButton(key, function () { toggle(!panel.hidden); });
-  var panel = knowledgeNode("div", null, "knowledge-menu-panel"); panel.hidden = true;
-  panel.id = "ontology-menu-" + (++knowledge.menuId);
-  panel.setAttribute("role", "menu"); panel.setAttribute("aria-label", t(key));
-  trigger.setAttribute("aria-haspopup", "menu"); trigger.setAttribute("aria-expanded", "false");
-  trigger.setAttribute("aria-controls", panel.id);
-  var items = entries.map(function (entry) {
-    var item = knowledgeButton(entry[0], function () { knowledgeCloseMenu(true); entry[1](); }, entry[2]);
-    item.setAttribute("role", "menuitem"); item.tabIndex = -1; panel.append(item); return item;
-  });
-  function toggle(close, last) {
-    knowledgeCloseMenu(false);
-    if (close) return;
-    panel.hidden = false; trigger.setAttribute("aria-expanded", "true");
-    knowledge.openMenu = { root: root, trigger: trigger, panel: panel };
-    items[last ? items.length - 1 : 0].focus();
-  }
-  trigger.addEventListener("keydown", function (event) {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault(); toggle(false, event.key === "ArrowUp");
-    }
-  });
-  root.addEventListener("keydown", function (event) {
-    if (panel.hidden || event.target === trigger) return;
-    var index = items.indexOf(document.activeElement);
-    if (event.key === "Escape") { event.preventDefault(); knowledgeCloseMenu(true); }
-    else if (event.key === "Tab") knowledgeCloseMenu(false);
-    else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && index >= 0) {
-      event.preventDefault();
-      var next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
-        : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-      items[next].focus();
-    }
-  });
-  root.append(trigger, panel); return root;
-}
-function knowledgeConfirm(key, message, action, successKey) {
-  knowledgeDialog(key, function (form, dialog, error) {
-    form.append(knowledgeNode("p", message));
-    knowledgeSubmit(form, dialog, error, action, key, successKey);
-  });
-}
-function knowledgeMessage(text, error) {
+
+function knowledgeMessage(text, isError) {
   var node = document.getElementById("knowledge-message");
   if (!node) return;
-  node.textContent = text; node.classList.toggle("knowledge-error", !!error);
+  node.textContent = text || "";
+  node.classList.toggle("knowledge-error", !!isError);
 }
-function knowledgeMarkSelected() {
-  knowledge.items.forEach(function (item) {
-    var selected = item.id === knowledge.selected;
-    item.button.classList.toggle("selected", selected);
-    item.button.setAttribute("aria-current", String(selected));
-  });
-}
-function knowledgeTypeBadge(type) {
-  var badge = knowledgeNode("span", t("ontology.type." + type), "knowledge-badge");
-  badge.setAttribute("data-type", type); return badge;
-}
-function knowledgePeriod(entity) {
-  if (!entity.start || !entity.end) return "";
-  function stamp(value) {
-    var date = new Date(typeof value === "number" ? value * 1000 : value);
-    return date.toLocaleString(state.dateLocale || undefined);
+
+function knowledgePeriod(item) {
+  if (!item.start || !item.end) return "";
+  function fmt(val) {
+    var d = new Date(typeof val === "number" ? val * 1000 : val);
+    return d.toLocaleTimeString(state.dateLocale || undefined, { hour: "2-digit", minute: "2-digit" });
   }
-  return stamp(entity.start) + " – " + stamp(entity.end);
+  return fmt(item.start) + " – " + fmt(item.end);
 }
-function knowledgeDebounce(action) {
-  var timer;
-  function cancel() { clearTimeout(timer); }
-  return { cancel: cancel, run: function () { cancel(); return action(); },
-    schedule: function () { cancel(); timer = setTimeout(action, 300); } };
+
+function knowledgeDayKey(item) {
+  if (!item.start) return "undated";
+  var d = new Date(typeof item.start === "number" ? item.start * 1000 : item.start);
+  var y = d.getFullYear();
+  var m = String(d.getMonth() + 1).padStart(2, "0");
+  var day = String(d.getDate()).padStart(2, "0");
+  return y + "-" + m + "-" + day;
 }
-function knowledgeTimeParams() {
-  if (knowledge.time.value !== "custom") return knowledge.period || {};
-  var result = {};
-  ["start", "end"].forEach(function (name) {
-    if (knowledge[name].value) result[name] = new Date(knowledge[name].value).toISOString();
-  });
-  return result;
+
+function knowledgeStatusBadge(status) {
+  var icons = { confirmed: "✓", inferred: "~", candidate: "?", unclassified: "○", dismissed: "—" };
+  var key = icons[status] ? status : "unclassified";
+  var badge = knowledgeNode("span", icons[key] + " " + t("ontology.claim." + key), "knowledge-status-badge");
+  badge.setAttribute("data-status", key);
+  return badge;
 }
-function knowledgeSetTime(value) {
-  knowledge.time.value = value; knowledge.period = {};
-  knowledge.customTime.hidden = value !== "custom";
-  if (value === "week" || value === "month") {
-    var end = new Date(), start = new Date(end.getTime() - (value === "week" ? 7 : 30) * 24 * 60 * 60 * 1000);
-    knowledge.period = { start: start.toISOString(), end: end.toISOString() };
+
+function closeKnowledgePopover() {
+  if (knowledge.popover) {
+    knowledge.popover.remove();
+    knowledge.popover = null;
   }
-}
-function knowledgeQuery(offset) {
-  var params = new URLSearchParams({ q: knowledge.query.value, type: knowledge.type.value,
-    unclassified: String(knowledge.unclassified.getAttribute("aria-pressed") === "true"), offset: String(offset), limit: "30" });
-  var period = knowledgeTimeParams();
-  Object.keys(period).forEach(function (name) { params.set(name, period[name]); });
-  return params;
 }
 
 function openKnowledge() {
   if (!knowledge.mounted) mountKnowledge();
   return loadKnowledge();
 }
+
 function mountKnowledge() {
   var root = document.getElementById("knowledge-root");
   if (!root) return;
   knowledge.mounted = true;
-  var heading = knowledgeNode("div", null, "knowledge-heading");
-  var intro = knowledgeNode("div");
-  intro.append(knowledgeNode("h2", t("ontology.title")), knowledgeNode("p", t("ontology.subtitle")));
-  var actions = knowledgeNode("div", null, "knowledge-actions");
-  actions.append(knowledgeMenu("ontology.new", [
-    ["ontology.newProject", function () { knowledgeEntityForm(null, "project"); }],
-    ["ontology.newTopic", function () { knowledgeEntityForm(null, "topic"); }]
-  ]), knowledgeMenu("ontology.more", [["ontology.rebuild", function () {
-    knowledgeConfirm("ontology.rebuild", t("ontology.rebuildHelp"), function () {
-      return ontologyRequest("/rebuild", "POST", {});
-    }, "ontology.rebuilt");
-  }]]));
-  document.addEventListener("click", function (event) {
-    if (knowledge.openMenu && !knowledge.openMenu.root.contains(event.target)) knowledgeCloseMenu(false);
-  });
-  heading.append(intro, actions); root.append(heading);
-  var filters = knowledgeNode("form", null, "knowledge-filters");
-  knowledge.query = knowledgeField(filters, "ontology.search", knowledgeNode("input")); knowledge.query.type = "search";
-  knowledge.query.maxLength = 300;
-  knowledge.type = knowledgeField(filters, "ontology.type", knowledgeSelect([["", "ontology.all"]].concat(
-    ["project", "activity", "topic", "application", "goal", "pattern", "improvement"].map(function (type) { return [type, "ontology.type." + type]; }))));
-  knowledge.time = knowledgeField(filters, "ontology.timeRange", knowledgeSelect([
-    ["all", "ontology.time.all"], ["week", "ontology.time.week"], ["month", "ontology.time.month"], ["custom", "ontology.time.custom"]
-  ]));
-  knowledge.customTime = knowledgeNode("div", null, "knowledge-custom-time"); knowledge.customTime.hidden = true;
-  knowledge.start = knowledgeField(knowledge.customTime, "ontology.start", knowledgeNode("input")); knowledge.start.type = "datetime-local";
-  knowledge.end = knowledgeField(knowledge.customTime, "ontology.end", knowledgeNode("input")); knowledge.end.type = "datetime-local";
-  knowledge.unclassified = knowledgeButton("ontology.unclassified", function () {
-    var active = knowledge.unclassified.getAttribute("aria-pressed") !== "true";
-    knowledge.unclassified.setAttribute("aria-pressed", String(active));
-    if (active) knowledge.type.value = "activity";
-    refresh.run();
-  }, "btn btn-outline knowledge-organize"); knowledge.unclassified.setAttribute("aria-pressed", "false");
-  filters.append(knowledge.unclassified, knowledge.customTime);
-  var refresh = knowledgeDebounce(function () { knowledge.offset = 0; knowledge.detailOffset = 0; return loadKnowledge(); });
-  knowledge.query.addEventListener("input", function () {
-    ++knowledge.generation; ++knowledge.detailGeneration; refresh.schedule();
-  });
-  filters.addEventListener("submit", function (event) { event.preventDefault(); refresh.run(); });
-  knowledge.query.addEventListener("keydown", function (event) {
-    if (event.key === "Enter") { event.preventDefault(); refresh.run(); }
-  });
-  knowledge.type.addEventListener("change", function () {
-    if (knowledge.type.value !== "activity") knowledge.unclassified.setAttribute("aria-pressed", "false");
-    refresh.run();
-  });
-  knowledge.time.addEventListener("change", function () { knowledgeSetTime(knowledge.time.value); refresh.run(); });
-  [knowledge.start, knowledge.end].forEach(function (input) { input.addEventListener("change", function () { refresh.run(); }); });
-  root.append(filters);
-  var message = knowledgeNode("p", null, "knowledge-status"); message.id = "knowledge-message"; message.setAttribute("role", "status"); message.setAttribute("aria-live", "polite"); root.append(message);
-  knowledge.coverage = knowledgeNode("p", null, "knowledge-warning"); knowledge.coverage.hidden = true;
-  knowledge.coverage.setAttribute("role", "status"); root.append(knowledge.coverage);
+  root.replaceChildren();
+
+  var header = knowledgeNode("div", null, "knowledge-header");
+  var titleWrap = knowledgeNode("div", null, "knowledge-title-wrap");
+  titleWrap.append(knowledgeNode("h2", t("ontology.title")), knowledgeNode("p", t("ontology.subtitle"), "knowledge-muted"));
+
+  var controls = knowledgeNode("div", null, "knowledge-controls");
+  var modeGroup = knowledgeNode("div", null, "knowledge-segmented");
+  modeGroup.setAttribute("role", "tablist");
+  knowledge.modeProjectBtn = knowledgeButton(t("ontology.mode.project"), function () {
+    knowledge.mode = "project";
+    renderKnowledge();
+  }, "knowledge-seg-btn");
+  knowledge.modeProjectBtn.setAttribute("role", "tab");
+  knowledge.modeDateBtn = knowledgeButton(t("ontology.mode.date"), function () {
+    knowledge.mode = "date";
+    renderKnowledge();
+  }, "knowledge-seg-btn");
+  knowledge.modeDateBtn.setAttribute("role", "tab");
+  modeGroup.append(knowledge.modeProjectBtn, knowledge.modeDateBtn);
+
+  knowledge.rulesBtn = knowledgeButton(t("ontology.rulesButton", { count: 0 }), function () {
+    knowledge.showRules = !knowledge.showRules;
+    renderKnowledge();
+  }, "btn btn-outline knowledge-rules-toggle");
+  controls.append(modeGroup, knowledge.rulesBtn);
+  header.append(titleWrap, controls);
+  root.append(header);
+
+  var message = knowledgeNode("p", "", "knowledge-status");
+  message.id = "knowledge-message";
+  message.setAttribute("role", "status");
+  message.setAttribute("aria-live", "polite");
+  root.append(message);
+
+  knowledge.undoBar = knowledgeNode("div", null, "knowledge-undo-bar");
+  knowledge.undoBar.hidden = true;
+  root.append(knowledge.undoBar);
+
+  knowledge.coverage = knowledgeNode("p", "", "knowledge-warning");
+  knowledge.coverage.hidden = true;
+  knowledge.coverage.setAttribute("role", "status");
+  root.append(knowledge.coverage);
+
   var periodHelp = knowledgeNode("details", null, "knowledge-period-help");
   periodHelp.append(knowledgeNode("summary", t("ontology.periodHelp")), knowledgeNode("p", t("ontology.periodNote")));
-  knowledge.omitted = knowledgeNode("p"); periodHelp.append(knowledge.omitted); root.append(periodHelp);
-  var layout = knowledgeNode("div", null, "knowledge-layout");
-  var side = knowledgeNode("section", null, "knowledge-list-panel"); side.setAttribute("aria-label", t("ontology.entities"));
-  knowledge.list = knowledgeNode("div", null, "knowledge-list"); knowledge.pages = knowledgeNode("div", null, "knowledge-actions knowledge-pager");
-  side.append(knowledge.list, knowledge.pages);
-  knowledge.detail = knowledgeNode("section", null, "knowledge-detail"); knowledge.detail.setAttribute("aria-label", t("ontology.details"));
-  knowledge.detail.append(knowledgeNode("p", t("ontology.select"), "knowledge-empty")); layout.append(side, knowledge.detail); root.append(layout);
-}
-async function loadKnowledge(scroll) {
-  var generation = ++knowledge.generation, selected = knowledge.selected;
-  ++knowledge.detailGeneration;
-  knowledgeMessage(t("common.loading"));
-  try {
-    var page = await ontologyRequest("/entities?" + knowledgeQuery(knowledge.offset));
-    if (generation !== knowledge.generation) return;
-    knowledge.list.replaceChildren(); knowledge.pages.replaceChildren(); knowledge.items = [];
-    if (!page.items.length) knowledge.list.append(knowledgeNode("p", t("ontology.empty"), "knowledge-empty"));
-    page.items.forEach(function (entity) {
-      var button = knowledgeNode("button", null, "knowledge-entity"); button.type = "button";
-      button.append(knowledgeTypeBadge(entity.type), knowledgeNode("strong", entity.name));
-      if (entity.start) button.append(knowledgeNode("small", knowledgePeriod(entity)));
-      button.addEventListener("click", function () { knowledge.selected = entity.id; knowledge.detailOffset = 0; loadKnowledgeDetail(); });
-      knowledge.list.append(button); knowledge.items.push({ id: entity.id, button: button });
-    });
-    knowledgeMarkSelected();
-    knowledgePager(knowledge.pages, page, function (offset) { knowledge.offset = offset; loadKnowledge(); });
-    var coverage = page.coverage || {};
-    var warnings = ["wiki", "memory"].filter(function (source) { return ["unavailable", "truncated"].includes(coverage[source] || "unavailable"); });
-    knowledge.coverage.hidden = !warnings.length;
-    knowledge.coverage.textContent = warnings.length ? "⚠ " + t("ontology.coverage", {
-      wiki: t("ontology.status." + (coverage.wiki || "unavailable")), memory: t("ontology.status." + (coverage.memory || "unavailable"))
-    }) : "";
-    knowledge.omitted.textContent = Number(coverage.coarseEntriesOmitted) ? t("ontology.coarseOmitted", { count: coverage.coarseEntriesOmitted }) : "";
-    knowledge.omitted.hidden = !Number(coverage.coarseEntriesOmitted);
-    knowledgeMessage(t("ontology.count", { count: page.total }));
-    if (knowledge.selected) await loadKnowledgeDetail();
-    if (scroll && generation === knowledge.generation && selected === knowledge.selected) {
-      knowledge.list.scrollTop = scroll.list; knowledge.detail.scrollTop = scroll.detail;
+  knowledge.omitted = knowledgeNode("p", "");
+  knowledge.omitted.hidden = true;
+  periodHelp.append(knowledge.omitted);
+  root.append(periodHelp);
+
+  knowledge.rulesPanel = knowledgeNode("section", null, "knowledge-rules-panel");
+  knowledge.rulesPanel.hidden = true;
+  root.append(knowledge.rulesPanel);
+
+  knowledge.banner = knowledgeNode("section", null, "knowledge-banner");
+  root.append(knowledge.banner);
+
+  knowledge.body = knowledgeNode("div", null, "knowledge-workspace");
+  root.append(knowledge.body);
+
+  knowledge.drawerBackdrop = knowledgeNode("div", null, "knowledge-drawer-backdrop");
+  knowledge.drawerBackdrop.hidden = true;
+  knowledge.drawerBackdrop.addEventListener("click", function (event) {
+    if (event.target === knowledge.drawerBackdrop) closeClarifyDrawer();
+  });
+  knowledge.drawerEl = knowledgeNode("aside", null, "knowledge-drawer");
+  knowledge.drawerEl.setAttribute("role", "dialog");
+  knowledge.drawerEl.setAttribute("aria-modal", "true");
+  knowledge.drawerEl.setAttribute("aria-label", t("ontology.clarify.title"));
+  knowledge.drawerBackdrop.append(knowledge.drawerEl);
+  document.body.append(knowledge.drawerBackdrop);
+
+  document.addEventListener("click", function (event) {
+    if (knowledge.popover && !knowledge.popover.contains(event.target)) {
+      closeKnowledgePopover();
     }
-  } catch (error) {
-    if (generation !== knowledge.generation) return;
-    knowledge.list.replaceChildren(); knowledge.pages.replaceChildren(); knowledge.items = []; knowledge.detail.replaceChildren(); knowledge.coverage.textContent = ""; knowledge.coverage.hidden = true; knowledge.omitted.textContent = "";
-    knowledgeMessage(error.message, true);
-  }
-}
-function knowledgePager(parent, page, move) {
-  if (page.offset > 0) parent.append(knowledgeButton("ontology.previous", function () { move(Math.max(0, page.offset - page.limit)); }));
-  parent.append(knowledgeNode("span", t("ontology.page", { from: page.total ? Math.min(page.offset + 1, page.total) : 0,
-    to: Math.min(page.offset + page.items.length, page.total), total: page.total })));
-  if (page.hasMore) parent.append(knowledgeButton("ontology.next", function () { move(page.offset + page.limit); }));
-}
-async function loadKnowledgeDetail() {
-  var id = knowledge.selected, generation = ++knowledge.detailGeneration;
-  knowledgeMarkSelected();
-  var params = knowledgeQuery(knowledge.detailOffset); params.set("limit", "20");
-  try {
-    var detail = await ontologyRequest("/entities/" + encodeURIComponent(id) + "?" + params);
-    if (generation !== knowledge.detailGeneration || id !== knowledge.selected) return;
-    renderKnowledgeDetail(detail);
-  } catch (error) {
-    if (generation !== knowledge.detailGeneration) return;
-    knowledge.detail.replaceChildren(knowledgeNode("p", error.message, "knowledge-error"));
-  }
-}
-function renderKnowledgeDetail(detail) {
-  var entity = detail.entity, root = knowledge.detail;
-  if (knowledge.openMenu && root.contains(knowledge.openMenu.root)) knowledgeCloseMenu(false);
-  root.replaceChildren();
-  var header = knowledgeNode("header", null, "knowledge-detail-header");
-  var badges = knowledgeNode("div", null, "knowledge-badges"); badges.append(knowledgeTypeBadge(entity.type));
-  if (entity.source !== "manual") {
-    var readOnly = knowledgeNode("span", t("ontology.readOnlyBadge"), "knowledge-readonly");
-    readOnly.tabIndex = 0; readOnly.title = t("ontology.readOnly"); readOnly.setAttribute("aria-describedby", "ontology-readonly-help");
-    var help = knowledgeNode("span", t("ontology.readOnly"), "knowledge-sr-only"); help.id = "ontology-readonly-help";
-    badges.append(readOnly, help);
-  }
-  header.append(badges, knowledgeNode("h2", entity.name));
-  if (entity.description && entity.description !== entity.name) header.append(knowledgeNode("p", entity.description));
-  if (entity.aliases.length) {
-    var aliases = knowledgeNode("div", null, "knowledge-aliases"); aliases.setAttribute("aria-label", t("ontology.aliases"));
-    entity.aliases.forEach(function (alias) { aliases.append(knowledgeNode("span", alias, "knowledge-alias")); }); header.append(aliases);
-  }
-  if (entity.start) header.append(knowledgeNode("p", knowledgePeriod(entity), "knowledge-muted"));
-  if (entity.type === "activity") header.append(knowledgeNode("p", t("ontology.classification." + detail.classification), "knowledge-badge"));
-  if (entity.attributes && entity.attributes.goalSource === "missing") header.append(knowledgeNode("p", t("ontology.missingGoal"), "knowledge-muted"));
-  root.append(header);
-  var actions = knowledgeNode("div", null, "knowledge-actions");
-  if (entity.source === "manual") {
-    actions.append(knowledgeButton("ontology.edit", function () { knowledgeEntityForm(entity); }, "btn btn-primary"));
-  }
-  if (["activity", "project", "pattern", "goal", "topic"].includes(entity.type)) {
-    actions.append(knowledgeButton(entity.type === "activity" ? "ontology.assign" : "ontology.addRelation", function () { knowledgeRelationForm(entity); }));
-  }
-  if (entity.source === "manual") {
-    actions.append(knowledgeMenu("ontology.more", [
-      ["ontology.merge", function () { knowledgeMergeForm(entity); }],
-      ["ontology.delete", function () {
-        knowledgeConfirm("ontology.delete", t("ontology.confirmDelete", { name: entity.name }), async function () {
-          await ontologyRequest("/entities/" + encodeURIComponent(entity.id), "DELETE");
-          if (knowledge.selected === entity.id) { knowledge.selected = null; ++knowledge.detailGeneration; root.replaceChildren(); }
-        });
-      }, "btn btn-outline knowledge-danger"]
-    ]));
-  }
-  root.append(actions);
-  knowledgeEvidence(root, entity.evidence);
-  root.append(knowledgeNode("h3", t("ontology.relations")));
-  var period = knowledgeTimeParams();
-  if (period.start || period.end) {
-    var range = knowledge.time.value === "custom" ? [knowledge.start.value, knowledge.end.value].join(" – ") : t("ontology.time." + knowledge.time.value);
-    var notice = knowledgeNode("div", null, "knowledge-time-notice");
-    notice.append(knowledgeNode("span", t("ontology.timeFiltered", { range: range })), knowledgeButton("ontology.clearTime", function () {
-      knowledgeSetTime("all"); knowledge.start.value = ""; knowledge.end.value = "";
-      knowledge.offset = 0; knowledge.detailOffset = 0; loadKnowledge();
-    })); root.append(notice);
-  }
-  if (!detail.relations.items.length) root.append(knowledgeNode("p", t("ontology.noRelations"), "knowledge-muted"));
-  var groups = {};
-  detail.relations.items.forEach(function (item) {
-    var type = item.other.type;
-    if (!groups[type]) groups[type] = [];
-    groups[type].push(item);
   });
-  Object.keys(groups).forEach(function (type) {
-    var group = knowledgeNode("section", null, "knowledge-relation-group");
-    group.setAttribute("data-type", type);
-    group.append(knowledgeNode("h4", t("ontology.groupCount", { type: t("ontology.type." + type), count: groups[type].length })));
-    groups[type].forEach(function (item) { group.append(knowledgeRelation(item)); }); root.append(group);
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      closeKnowledgePopover();
+      if (knowledge.drawer.open) closeClarifyDrawer();
+    }
   });
-  var pages = knowledgeNode("div", null, "knowledge-actions knowledge-pager"); knowledgePager(pages, detail.relations, function (offset) { knowledge.detailOffset = offset; loadKnowledgeDetail(); }); root.append(pages);
-}
-function knowledgeRelation(item) {
-  var a = item.assertion, row = knowledgeNode("article", null, "knowledge-relation");
-  var link = knowledgeNode("button", item.other.name, "knowledge-link"); link.type = "button";
-  link.addEventListener("click", function () { knowledge.selected = item.other.id; knowledge.detailOffset = 0; loadKnowledgeDetail(); });
-  var labelKey = "ontology.relationLabel." + a.predicate + "." + item.other.type;
-  var label = t(labelKey); if (label === labelKey) label = t("ontology.predicate." + a.predicate);
-  var status = a.status === "candidate" ? "candidate" : a.claimType;
-  var icon = { confirmed: "✓", inferred: "~", observed: "•", legacy: "•", candidate: "?" }[status];
-  var badge = knowledgeNode("span", icon + " " + t("ontology.claim." + status), "knowledge-claim");
-  badge.setAttribute("data-status", status);
-  row.append(knowledgeNode("span", label, "knowledge-relation-label"), link, badge);
-  if (a.status === "candidate") row.append(knowledgeNode("p", t("ontology.candidate"), "knowledge-muted"));
-  if (a.source === "alias-rule") row.append(knowledgeNode("p", t("ontology.aliasReason"), "knowledge-muted"));
-  if (item.other.start) row.append(knowledgeNode("small", knowledgePeriod(item.other)));
-  var buttons = knowledgeNode("div", null, "knowledge-actions");
-  if (status !== "confirmed") buttons.append(knowledgeButton("ontology.confirm", function () { knowledgeDecision(a, "confirm"); }));
-  buttons.append(knowledgeButton("ontology.reject", function () { knowledgeDecision(a, "reject"); })); row.append(buttons);
-  knowledgeEvidence(row, a.evidence); return row;
-}
-function knowledgeEvidence(parent, evidence) {
-  if (!evidence || !evidence.length) { parent.append(knowledgeNode("p", t("ontology.noEvidence"), "knowledge-muted")); return; }
-  var details = knowledgeNode("details", null, "knowledge-evidence"); details.append(knowledgeNode("summary", t("ontology.evidence")));
-  evidence.forEach(function (fact) {
-    var item = knowledgeNode("div", null, "knowledge-evidence-item"); item.append(knowledgeNode("code", fact.ref));
-    item.append(knowledgeNode("p", fact.available ? (fact.text || t("ontology.userEvidence")) : t("ontology.evidenceMissing")));
-    details.append(item);
-  }); parent.append(details);
-}
-async function knowledgeDecision(assertion, action) {
-  try { await ontologyRequest("/relations", "POST", { subject: assertion.subject, predicate: assertion.predicate, object: assertion.object, action: action });
-    await loadKnowledge({ list: knowledge.list.scrollTop, detail: knowledge.detail.scrollTop }); knowledgeMessage(t("ontology.saved")); } catch (error) { knowledgeMessage(error.message, true); }
 }
 
-function knowledgeDialog(title, build) {
-  var opener = document.activeElement;
-  var dialog = knowledgeNode("dialog", null, "knowledge-dialog");
-  var titleNode = knowledgeNode("h2", t(title)); titleNode.id = "knowledge-dialog-title"; dialog.setAttribute("aria-labelledby", titleNode.id);
-  var form = knowledgeNode("form"); var error = knowledgeNode("p", null, "knowledge-error"); error.setAttribute("role", "alert");
-  dialog.append(titleNode, form, error); document.body.append(dialog);
-  dialog.addEventListener("close", function () { dialog.remove(); if (opener && opener.isConnected) opener.focus(); });
-  build(form, dialog, error); dialog.showModal();
+async function loadKnowledge() {
+  var gen = ++knowledge.generation;
+  knowledgeMessage(t("common.loading"));
+  try {
+    var ws = await ontologyRequest("/workspace");
+    if (gen !== knowledge.generation) return;
+    knowledge.workspace = ws;
+    knowledgeMessage("");
+    renderKnowledge();
+  } catch (error) {
+    if (gen !== knowledge.generation) return;
+    knowledge.workspace = null;
+    knowledge.banner.replaceChildren();
+    knowledge.body.replaceChildren();
+    knowledge.rulesPanel.hidden = true;
+    knowledge.coverage.hidden = true;
+    knowledgeMessage(error.message || t("ontology.error.unavailable"), true);
+  }
 }
-function knowledgeSubmit(form, dialog, error, action, submitKey, successKey) {
-  var buttons = knowledgeNode("div", null, "knowledge-actions");
-  var submit = knowledgeNode("button", t(submitKey || "ontology.save"), "btn btn-primary"); submit.type = "submit";
-  buttons.append(submit, knowledgeButton("ontology.cancel", function () { dialog.close(); })); form.append(buttons);
-  form.addEventListener("submit", async function (event) {
-    event.preventDefault(); if (submit.disabled) return; submit.disabled = true; error.textContent = "";
-    try { await action(); dialog.close(); await loadKnowledge(); knowledgeMessage(t(successKey || "ontology.saved")); }
-    catch (failure) { error.textContent = failure.message; }
-    finally { submit.disabled = false; }
+
+function renderKnowledge() {
+  closeKnowledgePopover();
+  var ws = knowledge.workspace;
+  if (!ws) return;
+
+  knowledge.modeProjectBtn.classList.toggle("active", knowledge.mode === "project");
+  knowledge.modeProjectBtn.setAttribute("aria-selected", String(knowledge.mode === "project"));
+  knowledge.modeDateBtn.classList.toggle("active", knowledge.mode === "date");
+  knowledge.modeDateBtn.setAttribute("aria-selected", String(knowledge.mode === "date"));
+
+  var prefs = ws.preferences || [];
+  knowledge.rulesBtn.textContent = t("ontology.rulesButton", { count: prefs.length });
+
+  // Undo bar
+  knowledge.undoBar.replaceChildren();
+  if (knowledge.undoToken) {
+    knowledge.undoBar.hidden = false;
+    knowledge.undoBar.append(
+      knowledgeNode("span", t("ontology.clarify.appliedNotice")),
+      knowledgeButton(t("ontology.clarify.undo"), undoClarification, "btn btn-outline")
+    );
+  } else {
+    knowledge.undoBar.hidden = true;
+  }
+
+  // Coverage warnings (quiet when healthy)
+  var coverage = ws.coverage || {};
+  var warnings = ["wiki", "memory"].filter(function (src) {
+    return ["unavailable", "truncated"].includes(coverage[src] || "unavailable");
   });
+  knowledge.coverage.hidden = !warnings.length;
+  knowledge.coverage.textContent = warnings.length ? "⚠ " + t("ontology.coverage", {
+    wiki: t("ontology.status." + (coverage.wiki || "unavailable")),
+    memory: t("ontology.status." + (coverage.memory || "unavailable"))
+  }) : "";
+  var omitted = Number(coverage.coarseEntriesOmitted || 0);
+  knowledge.omitted.textContent = omitted ? t("ontology.coarseOmitted", { count: omitted }) : "";
+  knowledge.omitted.hidden = !omitted;
+
+  renderRulesPanel(prefs);
+  renderClarifyBanner(ws);
+  renderWorkspaceBody(ws);
+  if (knowledge.drawer.open) renderClarifyDrawer();
 }
-function knowledgeEntityForm(entity, type) {
-  knowledgeDialog(entity ? "ontology.edit" : "ontology.create", function (form, dialog, error) {
-    var name = knowledgeField(form, "ontology.name", knowledgeNode("input")); name.required = true; name.maxLength = 300; name.value = entity ? entity.name : "";
-    var description = knowledgeField(form, "ontology.description", knowledgeNode("textarea")); description.maxLength = 2000; description.value = entity ? entity.description : "";
-    var aliases = knowledgeField(form, "ontology.aliasesHelp", knowledgeNode("textarea")); aliases.value = entity ? entity.aliases.join("\n") : "";
-    knowledgeSubmit(form, dialog, error, async function () {
-      var result = await ontologyRequest(entity ? "/entities/" + encodeURIComponent(entity.id) : "/entities", entity ? "PUT" : "POST", {
-        type: entity ? entity.type : type, name: name.value, description: description.value,
-        aliases: aliases.value.split("\n").map(function (s) { return s.trim(); }).filter(Boolean)
-      }); knowledge.selected = result.id; knowledge.detailOffset = 0;
-    });
+
+function renderRulesPanel(prefs) {
+  knowledge.rulesPanel.replaceChildren();
+  knowledge.rulesPanel.hidden = !knowledge.showRules;
+  if (!knowledge.showRules) return;
+
+  var top = knowledgeNode("div", null, "knowledge-rules-head");
+  top.append(knowledgeNode("h3", t("ontology.rulesTitle")), knowledgeNode("p", t("ontology.rulesSubtitle"), "knowledge-muted"));
+  knowledge.rulesPanel.append(top);
+
+  if (!prefs.length) {
+    knowledge.rulesPanel.append(knowledgeNode("p", t("ontology.rulesEmpty"), "knowledge-muted"));
+    return;
+  }
+  var list = knowledgeNode("div", null, "knowledge-rules-list");
+  prefs.forEach(function (pref) {
+    var chip = knowledgeNode("div", null, "knowledge-rule-chip");
+    chip.append(knowledgeNode("span", pref.rule));
+    var del = knowledgeButton("×", function () { deletePreferenceRule(pref.id); }, "knowledge-rule-delete");
+    del.setAttribute("aria-label", t("ontology.rulesDelete"));
+    chip.append(del);
+    list.append(chip);
   });
+  knowledge.rulesPanel.append(list);
 }
-function knowledgePicker(form, error, type, excluded, manualOnly) {
-  var root = knowledgeNode("div", null, "knowledge-picker"); form.append(root);
-  var query = knowledgeField(root, "ontology.targetSearch", knowledgeNode("input")); query.type = "search"; query.maxLength = 300;
-  query.required = true; query.autocomplete = "off"; query.setAttribute("role", "combobox");
-  query.setAttribute("aria-autocomplete", "list"); query.setAttribute("aria-haspopup", "listbox");
-  var list = knowledgeNode("div", null, "knowledge-picker-list");
-  list.id = "ontology-picker-" + (++knowledge.menuId); list.setAttribute("role", "listbox"); list.setAttribute("aria-label", t("ontology.target"));
-  query.setAttribute("aria-controls", list.id);
-  var status = knowledgeNode("p", null, "knowledge-muted"); status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite");
-  var more = knowledgeButton("ontology.next", function () { load(true); }); more.hidden = true;
-  root.append(list, status, more);
-  var generation = 0, currentType = type, options = [], active = -1, selected = "", loading = false, hasMore = false, nextOffset = 0, resultsQuery = "";
-  function expand(open) {
-    list.hidden = !open; query.setAttribute("aria-expanded", String(open)); more.hidden = !open || !hasMore;
-    if (!open) query.removeAttribute("aria-activedescendant");
-    else if (active >= 0) query.setAttribute("aria-activedescendant", options[active].node.id);
-  }
-  function highlight(index) {
-    active = index;
-    options.forEach(function (option, i) { option.node.setAttribute("aria-selected", String(i === active)); });
-    if (active >= 0) {
-      query.setAttribute("aria-activedescendant", options[active].node.id);
-      options[active].node.scrollIntoView({ block: "nearest" });
-    } else query.removeAttribute("aria-activedescendant");
-  }
-  function choose(index) {
-    if (!options[index]) return;
-    selected = options[index].entity.id; query.value = options[index].entity.name;
-    query.setCustomValidity(""); highlight(index); expand(false); query.focus();
-  }
-  function reset() {
-    ++generation; resultsQuery = query.value; selected = ""; options = []; active = -1; hasMore = false; nextOffset = 0; loading = false;
-    list.replaceChildren(); query.removeAttribute("aria-activedescendant"); query.setCustomValidity(t("ontology.targetRequired"));
-    more.hidden = true; status.textContent = t("ontology.targetLoading");
-  }
-  async function load(append) {
-    if (!root.isConnected || (append && (loading || !hasMore))) return;
-    var current = ++generation; loading = true; list.setAttribute("aria-busy", "true"); more.disabled = true;
-    status.textContent = t("ontology.targetLoading");
-    try {
-      var page = await ontologyRequest("/entities?" + new URLSearchParams({ type: currentType, q: resultsQuery,
-        limit: "30", offset: String(append ? nextOffset : 0) }));
-      if (current !== generation || !root.isConnected) return;
-      if (!append) { list.replaceChildren(); options = []; active = -1; query.removeAttribute("aria-activedescendant"); }
-      page.items.filter(function (e) { return e.id !== excluded && (!manualOnly || e.source === "manual"); }).forEach(function (entity) {
-        var option = knowledgeNode("div", entity.name + (entity.source === "manual" ? "" : " · " + t("ontology.source")), "knowledge-picker-option");
-        var index = options.length; option.id = list.id + "-" + index; option.setAttribute("role", "option"); option.setAttribute("aria-selected", "false");
-        option.addEventListener("mousedown", function (event) { event.preventDefault(); });
-        option.addEventListener("click", function () { choose(index); });
-        list.append(option); options.push({ node: option, entity: entity });
+
+function renderClarifyBanner(ws) {
+  knowledge.banner.replaceChildren();
+  var pending = ws.pendingCount || 0;
+  var dismissedCount = ws.dismissedCount || 0;
+
+  if (pending > 0) {
+    var card = knowledgeNode("div", null, "knowledge-banner-card");
+    var row = knowledgeNode("div", null, "knowledge-banner-row");
+    var info = knowledgeNode("div", null, "knowledge-banner-info");
+    info.append(
+      knowledgeNode("h3", t("ontology.banner.pendingTitle", { count: pending })),
+      knowledgeNode("p", ws.llmAvailable ? t("ontology.banner.pendingDesc") : t("ontology.banner.noLlmDesc"), "knowledge-muted")
+    );
+    var startBtn = knowledgeButton(t("ontology.banner.start"), startClarification, "btn btn-primary");
+    if (!ws.llmAvailable) startBtn.classList.add("knowledge-btn-muted");
+    row.append(info, startBtn);
+    card.append(row);
+
+    var pendingItems = (ws.activities || []).filter(function (a) { return !a.dismissed && a.status !== "confirmed"; });
+    if (pendingItems.length) {
+      var details = knowledgeNode("details", null, "knowledge-pending-preview");
+      details.append(knowledgeNode("summary", t("ontology.banner.preview", { count: pendingItems.length })));
+      var ul = knowledgeNode("ul", null, "knowledge-preview-list");
+      pendingItems.slice(0, 12).forEach(function (item) {
+        ul.append(knowledgeNode("li", item.title));
       });
-      hasMore = page.hasMore; nextOffset = page.offset + page.limit;
-      more.hidden = list.hidden || !hasMore;
-      status.textContent = options.length ? t("ontology.targetCount", { count: options.length }) : t("ontology.targetEmpty");
-      error.textContent = "";
-    } catch (failure) {
-      if (current === generation && root.isConnected) { error.textContent = failure.message; status.textContent = ""; }
-    } finally {
-      if (current === generation) { loading = false; list.setAttribute("aria-busy", "false"); more.disabled = false; }
+      details.append(ul);
+      card.append(details);
+    }
+    knowledge.banner.append(card);
+  } else {
+    var done = knowledgeNode("div", null, "knowledge-banner-done");
+    done.append(knowledgeNode("span", "✓ " + t("ontology.banner.done")));
+    if (dismissedCount > 0) {
+      done.append(knowledgeButton(
+        knowledge.showDismissed ? t("ontology.dismissed.hide") : t("ontology.dismissed.show", { count: dismissedCount }),
+        function () { knowledge.showDismissed = !knowledge.showDismissed; renderKnowledge(); },
+        "btn btn-outline"
+      ));
+    }
+    knowledge.banner.append(done);
+  }
+}
+
+function renderWorkspaceBody(ws) {
+  knowledge.body.replaceChildren();
+  var projects = ws.projects || [];
+  var allActivities = (ws.activities || []).filter(function (a) {
+    return !a.dismissed || knowledge.showDismissed;
+  });
+
+  var visibleActivities = allActivities;
+  if (knowledge.mode === "project" && knowledge.selectedProjectId !== "all") {
+    visibleActivities = allActivities.filter(function (a) {
+      return a.projectId === knowledge.selectedProjectId ||
+        (a.candidateProjectIds && a.candidateProjectIds.includes(knowledge.selectedProjectId));
+    });
+  }
+
+  if (knowledge.mode === "project") {
+    var rail = knowledgeNode("aside", null, "knowledge-projects");
+    rail.setAttribute("aria-label", t("ontology.projects"));
+
+    var allBtn = knowledgeNode("button", null, "knowledge-project-item");
+    allBtn.type = "button";
+    allBtn.classList.toggle("selected", knowledge.selectedProjectId === "all");
+    allBtn.setAttribute("aria-current", String(knowledge.selectedProjectId === "all"));
+    allBtn.append(knowledgeNode("span", t("ontology.allProjects")), knowledgeNode("small", String(allActivities.length)));
+    allBtn.addEventListener("click", function () { knowledge.selectedProjectId = "all"; renderKnowledge(); });
+    rail.append(allBtn);
+
+    projects.forEach(function (proj) {
+      var item = knowledgeNode("button", null, "knowledge-project-item");
+      item.type = "button";
+      var selected = knowledge.selectedProjectId === proj.id;
+      item.classList.toggle("selected", selected);
+      item.setAttribute("aria-current", String(selected));
+      var nameWrap = knowledgeNode("span", null, "knowledge-project-name");
+      nameWrap.append(knowledgeNode("span", "", "knowledge-dot"), knowledgeNode("span", proj.name));
+      item.append(nameWrap, knowledgeNode("small", String(proj.activityCount || 0)));
+      item.addEventListener("click", function () { knowledge.selectedProjectId = proj.id; renderKnowledge(); });
+      rail.append(item);
+    });
+    knowledge.body.append(rail);
+  }
+
+  var feed = knowledgeNode("section", null, "knowledge-feed");
+  if (knowledge.mode === "project" && knowledge.selectedProjectId !== "all") {
+    var selectedProj = projects.find(function (p) { return p.id === knowledge.selectedProjectId; });
+    if (selectedProj) {
+      var meta = knowledgeNode("div", null, "knowledge-project-meta");
+      meta.append(
+        knowledgeNode("h3", selectedProj.name),
+        knowledgeNode("p", t("ontology.projectStats", { days: selectedProj.dayCount || 0, count: selectedProj.activityCount || 0 }), "knowledge-muted")
+      );
+      if (selectedProj.goal) {
+        meta.append(knowledgeNode("span", t("ontology.projectGoal", { goal: selectedProj.goal }), "knowledge-goal-pill"));
+      }
+      feed.append(meta);
     }
   }
-  var search = knowledgeDebounce(function () { load(false); });
-  query.addEventListener("input", function () { reset(); expand(true); search.schedule(); });
-  query.addEventListener("focus", function () { if (!selected) expand(true); });
-  root.addEventListener("focusout", function (event) { if (!root.contains(event.relatedTarget)) expand(false); });
-  query.addEventListener("keydown", function (event) {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault(); expand(true);
-      if (options.length) highlight(event.key === "ArrowDown" ? (active + 1) % options.length : (active < 0 ? options.length - 1 : (active - 1 + options.length) % options.length));
-    } else if (event.key === "Escape" && !list.hidden) { event.preventDefault(); event.stopPropagation(); expand(false); }
-    else if (event.key === "Enter" && (!list.hidden || !selected)) {
-      event.preventDefault();
-      if (active >= 0 && !list.hidden) choose(active); else { expand(true); search.run(); }
+
+  if (!visibleActivities.length) {
+    feed.append(knowledgeNode("p", t("ontology.empty"), "knowledge-empty"));
+    knowledge.body.append(feed);
+    return;
+  }
+
+  var grouped = {};
+  var order = [];
+  visibleActivities.forEach(function (act) {
+    var key = knowledgeDayKey(act);
+    if (!grouped[key]) { grouped[key] = []; order.push(key); }
+    grouped[key].push(act);
+  });
+
+  order.forEach(function (dayKey) {
+    var section = knowledgeNode("div", null, "knowledge-day-group");
+    section.append(knowledgeNode("h4", dayKey === "undated" ? t("ontology.undated") : dayKey, "knowledge-day-heading"));
+    var list = knowledgeNode("div", null, "knowledge-day-list");
+    grouped[dayKey].forEach(function (act) {
+      list.append(renderActivityCard(act, projects));
+    });
+    section.append(list);
+    feed.append(section);
+  });
+
+  knowledge.body.append(feed);
+}
+
+function renderActivityCard(act, projects) {
+  var card = knowledgeNode("article", null, "knowledge-card");
+  card.setAttribute("data-status", act.status);
+
+  var top = knowledgeNode("div", null, "knowledge-card-top");
+  var meta = knowledgeNode("div", null, "knowledge-card-meta");
+  meta.append(knowledgeStatusBadge(act.status));
+  var period = knowledgePeriod(act);
+  if (period) meta.append(knowledgeNode("small", period, "knowledge-time"));
+  (act.apps || []).forEach(function (app) {
+    meta.append(knowledgeNode("span", app, "knowledge-app"));
+  });
+
+  var capsuleLabel = act.dismissed
+    ? t("ontology.claim.dismissed")
+    : (act.projectName || t("ontology.capsule.assign"));
+  var capsule = knowledgeButton(capsuleLabel, function (event) {
+    event.stopPropagation();
+    openProjectCapsulePopover(capsule, act, projects);
+  }, "knowledge-capsule");
+  if (!act.projectId || act.dismissed) capsule.classList.add("knowledge-capsule-dashed");
+
+  top.append(meta, capsule);
+  card.append(top);
+  card.append(knowledgeNode("h4", act.title, "knowledge-card-title"));
+
+  if (act.evidence && act.evidence.length) {
+    var details = knowledgeNode("details", null, "knowledge-evidence");
+    details.append(knowledgeNode("summary", t("ontology.evidence")));
+    act.evidence.forEach(function (ev) {
+      var evItem = knowledgeNode("div", null, "knowledge-evidence-item");
+      evItem.append(knowledgeNode("code", ev.ref));
+      evItem.append(knowledgeNode("p", ev.available ? (ev.text || t("ontology.userEvidence")) : t("ontology.evidenceMissing")));
+      details.append(evItem);
+    });
+    card.append(details);
+  }
+  return card;
+}
+
+function openProjectCapsulePopover(trigger, act, projects) {
+  closeKnowledgePopover();
+  var pop = knowledgeNode("div", null, "knowledge-popover");
+  pop.setAttribute("role", "menu");
+  pop.append(knowledgeNode("div", t("ontology.capsule.choose"), "knowledge-popover-title"));
+
+  projects.forEach(function (proj) {
+    var btn = knowledgeButton(proj.name, function () {
+      closeKnowledgePopover();
+      assignActivityInline(act.id, proj.id);
+    }, "knowledge-popover-item");
+    btn.setAttribute("role", "menuitem");
+    if (act.projectId === proj.id) btn.classList.add("selected");
+    pop.append(btn);
+  });
+
+  var miscBtn = knowledgeButton(
+    act.dismissed ? t("ontology.capsule.restore") : t("ontology.capsule.dismiss"),
+    function () {
+      closeKnowledgePopover();
+      toggleActivityDismissed(act.id, !act.dismissed);
+    },
+    "knowledge-popover-item knowledge-popover-misc"
+  );
+  miscBtn.setAttribute("role", "menuitem");
+  pop.append(miscBtn);
+
+  trigger.parent.append ? trigger.parent.append(pop) : document.body.append(pop);
+  knowledge.popover = pop;
+}
+
+async function assignActivityInline(activityId, projectId) {
+  try {
+    await ontologyRequest("/activities/" + encodeURIComponent(activityId) + "/assign", "POST", { projectId: projectId });
+    knowledge.undoToken = null;
+    await loadKnowledge();
+    knowledgeMessage(t("ontology.saved"));
+  } catch (error) {
+    knowledgeMessage(error.message || t("ontology.error.unavailable"), true);
+  }
+}
+
+async function toggleActivityDismissed(activityId, dismissed) {
+  try {
+    await ontologyRequest("/activities/" + encodeURIComponent(activityId) + "/dismiss", "POST", { dismissed: dismissed });
+    knowledge.undoToken = null;
+    await loadKnowledge();
+    knowledgeMessage(t("ontology.saved"));
+  } catch (error) {
+    knowledgeMessage(error.message || t("ontology.error.unavailable"), true);
+  }
+}
+
+async function deletePreferenceRule(prefId) {
+  try {
+    await ontologyRequest("/preferences/" + encodeURIComponent(prefId), "DELETE");
+    await loadKnowledge();
+    knowledgeMessage(t("ontology.rulesDeleted"));
+  } catch (error) {
+    knowledgeMessage(error.message || t("ontology.error.unavailable"), true);
+  }
+}
+
+// ----- Conversational Clarification Drawer -----
+
+function openClarifyDrawer() {
+  knowledge.drawer.open = true;
+  knowledge.drawerBackdrop.hidden = false;
+  renderClarifyDrawer();
+}
+
+function closeClarifyDrawer() {
+  knowledge.drawer.open = false;
+  knowledge.drawerBackdrop.hidden = true;
+}
+
+async function startClarification() {
+  knowledge.drawer.busy = true;
+  knowledge.drawer.error = "";
+  knowledge.drawer.session = null;
+  knowledge.drawer.revisitIndex = -1;
+  openClarifyDrawer();
+  try {
+    var session = await ontologyRequest("/clarify/start", "POST", {});
+    knowledge.drawer.session = session;
+    knowledge.drawer.busy = false;
+    renderClarifyDrawer();
+  } catch (error) {
+    knowledge.drawer.busy = false;
+    knowledge.drawer.error = error.message || t("ontology.clarify.llmUnavailable");
+    renderClarifyDrawer();
+  }
+}
+
+async function submitClarificationAnswer(questionId, optionKey, freeText) {
+  var session = knowledge.drawer.session;
+  if (!session || knowledge.drawer.busy) return;
+  knowledge.drawer.busy = true;
+  knowledge.drawer.error = "";
+  renderClarifyDrawer();
+  try {
+    var updated = await ontologyRequest("/clarify/" + encodeURIComponent(session.sessionId) + "/answer", "POST", {
+      questionId: questionId,
+      optionKey: optionKey || "",
+      freeText: freeText || ""
+    });
+    knowledge.drawer.session = updated;
+    knowledge.drawer.revisitIndex = -1;
+    knowledge.drawer.busy = false;
+    renderClarifyDrawer();
+  } catch (error) {
+    knowledge.drawer.busy = false;
+    knowledge.drawer.error = error.message || t("ontology.error.unavailable");
+    renderClarifyDrawer();
+  }
+}
+
+async function applyClarification() {
+  var session = knowledge.drawer.session;
+  if (!session || !session.proposal || knowledge.drawer.busy) return;
+  knowledge.drawer.busy = true;
+  knowledge.drawer.error = "";
+  renderClarifyDrawer();
+  try {
+    var result = await ontologyRequest("/clarify/" + encodeURIComponent(session.sessionId) + "/apply", "POST", {});
+    knowledge.drawer.busy = false;
+    knowledge.drawer.session = null;
+    knowledge.undoToken = result.undoToken || null;
+    closeClarifyDrawer();
+    await loadKnowledge();
+    knowledgeMessage(t("ontology.clarify.appliedSummary", {
+      assigned: result.assignedCount || 0,
+      dismissed: result.dismissedCount || 0
+    }));
+  } catch (error) {
+    knowledge.drawer.busy = false;
+    knowledge.drawer.error = error.message || t("ontology.error.unavailable");
+    renderClarifyDrawer();
+  }
+}
+
+async function undoClarification() {
+  if (!knowledge.undoToken) return;
+  try {
+    await ontologyRequest("/clarify/undo", "POST", { undoToken: knowledge.undoToken });
+    knowledge.undoToken = null;
+    await loadKnowledge();
+    knowledgeMessage(t("ontology.clarify.undone"));
+  } catch (error) {
+    knowledgeMessage(error.message || t("ontology.clarify.conflict"), true);
+  }
+}
+
+function renderClarifyDrawer() {
+  var drawer = knowledge.drawerEl;
+  drawer.replaceChildren();
+  var session = knowledge.drawer.session;
+  var total = session ? session.totalQuestions : 0;
+  var activeIndex = knowledge.drawer.revisitIndex >= 0
+    ? knowledge.drawer.revisitIndex
+    : (session ? session.stepIndex : 0);
+
+  var head = knowledgeNode("div", null, "knowledge-drawer-head");
+  var headLeft = knowledgeNode("div");
+  headLeft.append(knowledgeNode("h3", t("ontology.clarify.title")));
+  if (session && total > 0) {
+    var badgeText = activeIndex < total
+      ? t("ontology.clarify.step", { current: activeIndex + 1, total: total })
+      : t("ontology.clarify.review");
+    headLeft.append(knowledgeNode("span", badgeText, "knowledge-step-badge"));
+  }
+  var closeBtn = knowledgeButton("×", closeClarifyDrawer, "btn btn-outline");
+  closeBtn.setAttribute("aria-label", t("ontology.cancel"));
+  head.append(headLeft, closeBtn);
+  drawer.append(head);
+
+  var progress = knowledgeNode("div", null, "knowledge-progress");
+  var fill = knowledgeNode("div", "", "knowledge-progress-fill");
+  var pct = total > 0 ? Math.min(100, Math.round(((Math.min(activeIndex, total) + (activeIndex >= total ? 1 : 0)) / (total + 1)) * 100)) : 0;
+  if (fill.style) fill.style.width = pct + "%";
+  progress.append(fill);
+  drawer.append(progress);
+
+  var stream = knowledgeNode("div", null, "knowledge-chat-stream");
+  if (knowledge.drawer.error) {
+    stream.append(knowledgeNode("p", knowledge.drawer.error, "knowledge-error"));
+  }
+  if (knowledge.drawer.busy && !session) {
+    stream.append(knowledgeNode("p", t("ontology.clarify.loading"), "knowledge-muted"));
+    drawer.append(stream);
+    return;
+  }
+  if (!session || !session.questions || !session.questions.length) {
+    stream.append(knowledgeNode("p", t("ontology.clarify.empty"), "knowledge-muted"));
+    drawer.append(stream);
+    return;
+  }
+
+  var maxShown = Math.min(activeIndex, total - 1);
+  for (var i = 0; i <= maxShown; i++) {
+    var q = session.questions[i];
+    var ans = i < activeIndex && session.answers && session.answers[i] ? session.answers[i] : null;
+    var qCard = knowledgeNode("div", null, "knowledge-q-card");
+    if (q.category) qCard.append(knowledgeNode("small", q.category, "knowledge-muted"));
+    qCard.append(knowledgeNode("p", q.prompt, "knowledge-q-prompt"));
+
+    if (q.activities && q.activities.length) {
+      var preview = knowledgeNode("details", null, "knowledge-q-preview");
+      preview.append(knowledgeNode("summary", t("ontology.clarify.affected", { count: q.activities.length })));
+      var ul = knowledgeNode("ul", null, "knowledge-preview-list");
+      q.activities.forEach(function (a) { ul.append(knowledgeNode("li", a.title)); });
+      preview.append(ul);
+      qCard.append(preview);
     }
-  });
-  list.addEventListener("scroll", function () {
-    if (list.scrollTop + list.clientHeight >= list.scrollHeight - 24) load(true);
-  });
-  expand(true); query.setCustomValidity(t("ontology.targetRequired")); load(false);
-  return { value: function () { if (!selected) throw new Error(t("ontology.targetRequired")); return selected; },
-    type: function (value) { currentType = value; query.value = ""; search.cancel(); reset(); expand(true); load(false); } };
-}
-function knowledgeMergeForm(entity) {
-  knowledgeDialog("ontology.merge", function (form, dialog, error) {
-    form.append(knowledgeNode("p", t("ontology.mergeHelp")));
-    var picker = knowledgePicker(form, error, entity.type, entity.id, true);
-    knowledgeSubmit(form, dialog, error, async function () {
-      var result = await ontologyRequest("/merge", "POST", { from: entity.id, to: picker.value() });
-      knowledge.selected = result.id; knowledge.detailOffset = 0;
+
+    if (!ans) {
+      var opts = knowledgeNode("div", null, "knowledge-options");
+      (q.options || []).forEach(function (opt) {
+        var btn = knowledgeNode("button", null, "knowledge-option-btn");
+        btn.type = "button";
+        btn.disabled = knowledge.drawer.busy;
+        var row = knowledgeNode("div", null, "knowledge-option-head");
+        row.append(knowledgeNode("strong", opt.title));
+        if (opt.recommended) row.append(knowledgeNode("span", t("ontology.clarify.recommended"), "knowledge-rec-badge"));
+        btn.append(row);
+        if (opt.description) btn.append(knowledgeNode("small", opt.description, "knowledge-muted"));
+        btn.addEventListener("click", (function (qid, key) {
+          return function () { submitClarificationAnswer(qid, key, ""); };
+        })(q.id, opt.key));
+        opts.append(btn);
+      });
+      qCard.append(opts);
+    }
+    stream.append(qCard);
+
+    if (ans) {
+      var bubble = knowledgeNode("div", null, "knowledge-answer-bubble");
+      bubble.append(knowledgeNode("span", ans.label || ans.freeText));
+      bubble.append(knowledgeButton(t("ontology.clarify.revisit"), (function (idx) {
+        return function () { knowledge.drawer.revisitIndex = idx; renderClarifyDrawer(); };
+      })(i), "knowledge-revisit-btn"));
+      stream.append(bubble);
+    }
+  }
+
+  if (knowledge.drawer.busy) {
+    stream.append(knowledgeNode("p", t("ontology.clarify.thinking"), "knowledge-muted"));
+  }
+
+  if (activeIndex >= total && session.proposal) {
+    stream.append(renderProposalCard(session.proposal));
+  }
+  drawer.append(stream);
+
+  if (activeIndex < total) {
+    var currentQ = session.questions[activeIndex];
+    var form = knowledgeNode("form", null, "knowledge-chat-form");
+    var input = knowledgeNode("input", null, "knowledge-chat-input");
+    input.type = "text";
+    input.maxLength = 300;
+    input.placeholder = t("ontology.clarify.freeTextPlaceholder");
+    input.disabled = knowledge.drawer.busy;
+    var send = knowledgeNode("button", t("ontology.clarify.send"), "btn btn-primary");
+    send.type = "submit";
+    send.disabled = knowledge.drawer.busy;
+    form.append(input, send);
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      var text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      submitClarificationAnswer(currentQ.id, "", text);
     });
-  });
+    drawer.append(form);
+  }
 }
-function knowledgeRelationForm(entity) {
-  var options = {
-    activity: [["relatedTo:project:out", "ontology.assignProject"], ["about:topic:out", "ontology.assignTopic"]],
-    project: [["supports:goal:out", "ontology.supportsGoal"], ["relatedTo:activity:in", "ontology.linkActivity"], ["relatedTo:pattern:in", "ontology.linkPattern"]],
-    pattern: [["relatedTo:project:out", "ontology.assignProject"], ["relatedTo:topic:out", "ontology.assignTopic"]],
-    goal: [["supports:project:in", "ontology.linkProject"]],
-    topic: [["about:activity:in", "ontology.linkActivity"], ["relatedTo:pattern:in", "ontology.linkPattern"]]
-  }[entity.type];
-  knowledgeDialog("ontology.addRelation", function (form, dialog, error) {
-    var relation = knowledgeField(form, "ontology.relation", knowledgeSelect(options));
-    var picker = knowledgePicker(form, error, relation.value.split(":")[1], entity.id);
-    relation.addEventListener("change", function () { picker.type(relation.value.split(":")[1]); });
-    knowledgeSubmit(form, dialog, error, async function () {
-      var parts = relation.value.split(":");
-      await ontologyRequest("/relations", "POST", { subject: parts[2] === "in" ? picker.value() : entity.id,
-        predicate: parts[0], object: parts[2] === "in" ? entity.id : picker.value(), action: "confirm" });
-    });
+
+function renderProposalCard(proposal) {
+  var card = knowledgeNode("div", null, "knowledge-proposal-card");
+  card.append(
+    knowledgeNode("h4", t("ontology.clarify.proposalTitle", { count: proposal.totalActivities || 0 })),
+    knowledgeNode("p", t("ontology.clarify.proposalDesc"), "knowledge-muted")
+  );
+
+  var groups = knowledgeNode("div", null, "knowledge-proposal-groups");
+  (proposal.projectGroups || []).forEach(function (g) {
+    var row = knowledgeNode("div", null, "knowledge-proposal-row");
+    row.append(
+      knowledgeNode("span", g.projectName + (g.isNew ? " (" + t("ontology.clarify.newTag") + ")" : "")),
+      knowledgeNode("strong", "+" + (g.activities ? g.activities.length : 0))
+    );
+    groups.append(row);
   });
+  if (proposal.dismissedActivities && proposal.dismissedActivities.length) {
+    var dRow = knowledgeNode("div", null, "knowledge-proposal-row");
+    dRow.append(
+      knowledgeNode("span", t("ontology.clarify.proposalDismissed")),
+      knowledgeNode("strong", String(proposal.dismissedActivities.length))
+    );
+    groups.append(dRow);
+  }
+  card.append(groups);
+
+  if (proposal.newPreferences && proposal.newPreferences.length) {
+    var prefWrap = knowledgeNode("div", null, "knowledge-proposal-prefs");
+    prefWrap.append(knowledgeNode("small", t("ontology.clarify.proposalPrefs"), "knowledge-muted"));
+    proposal.newPreferences.forEach(function (rule) {
+      prefWrap.append(knowledgeNode("span", "✓ " + rule, "knowledge-rule-chip"));
+    });
+    card.append(prefWrap);
+  }
+
+  var actions = knowledgeNode("div", null, "knowledge-proposal-actions");
+  var applyBtn = knowledgeButton(t("ontology.clarify.apply"), applyClarification, "btn btn-primary");
+  applyBtn.disabled = knowledge.drawer.busy;
+  var restartBtn = knowledgeButton(t("ontology.clarify.restart"), function () {
+    knowledge.drawer.revisitIndex = 0;
+    renderClarifyDrawer();
+  }, "btn btn-outline");
+  actions.append(applyBtn, restartBtn);
+  card.append(actions);
+  return card;
 }

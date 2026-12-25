@@ -2,8 +2,27 @@
 "use strict";
 var chatComposer = {
   key: null, composing: false, compositionEnded: 0, request: null,
-  errors: Object.create(null), bound: false,
+  errors: Object.create(null), bound: false, deltaRenderFrame: null,
 };
+
+function scheduleStreamingRender(sessionId) {
+  if (typeof requestAnimationFrame !== "function") {
+    if (state.activeChatSessionId === sessionId) renderChatTab();
+    return;
+  }
+  if (chatComposer.deltaRenderFrame) return;
+  chatComposer.deltaRenderFrame = requestAnimationFrame(function () {
+    chatComposer.deltaRenderFrame = null;
+    if (state.activeChatSessionId === sessionId) renderChatTab();
+  });
+}
+
+function cancelStreamingRender() {
+  if (chatComposer.deltaRenderFrame && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(chatComposer.deltaRenderFrame);
+  }
+  chatComposer.deltaRenderFrame = null;
+}
 
 function resizeChatComposer() {
   var input = state.dom.chatTabInput;
@@ -45,7 +64,10 @@ function updateChatComposerState() {
   }
   var reason = chatComposerAvailability();
   var request = chatComposer.request;
-  var loading = typeof chatImageLoading !== "undefined" && chatImageLoading > 0;
+  var loading = (typeof chatImageLoading !== "undefined" && chatImageLoading > 0) ||
+    (typeof chatFileLoading !== "undefined" && chatFileLoading > 0);
+  var hasAttachments = typeof chatHasAttachments === "function" ? chatHasAttachments()
+    : (typeof chatHasImages === "function" && chatHasImages());
   var canStop = request && request.phase === "generating";
   input.disabled = !!reason || !!state.chatSending;
   input.setAttribute("aria-label", t("chat.composerLabel"));
@@ -54,7 +76,7 @@ function updateChatComposerState() {
   button.textContent = t(label);
   button.setAttribute("aria-label", t(label));
   button.disabled = !canStop && (!!reason || !!state.chatSending || loading ||
-    !(String(input.value || "").trim() || (typeof chatHasImages === "function" && chatHasImages())));
+    !(String(input.value || "").trim() || hasAttachments));
   var status = document.getElementById("chat-composer-status");
   if (status) status.textContent = chatComposer.errors[key] ||
     (request || loading ? (label === "chat.composerSend" ? "" : t(label)) : reason ? t(reason) : "");
@@ -81,10 +103,13 @@ function stopChatComposerRequest() {
 function submitChatComposer() {
   if (chatComposer.request && chatComposer.request.phase === "generating") return stopChatComposerRequest();
   if (state.chatSending || chatComposer.request || chatComposer.composing || chatComposerAvailability() ||
-      (typeof chatImageLoading !== "undefined" && chatImageLoading)) return Promise.resolve({ skipped: true });
+      (typeof chatImageLoading !== "undefined" && chatImageLoading) ||
+      (typeof chatFileLoading !== "undefined" && chatFileLoading)) return Promise.resolve({ skipped: true });
   var input = state.dom.chatTabInput;
   var text = String(input && input.value || "");
-  if (!text.trim() && !(typeof chatHasImages === "function" && chatHasImages())) return Promise.resolve({ skipped: true });
+  var hasAttachments = typeof chatHasAttachments === "function" ? chatHasAttachments()
+    : (typeof chatHasImages === "function" && chatHasImages());
+  if (!text.trim() && !hasAttachments) return Promise.resolve({ skipped: true });
   var key = state.activeChatSessionId || "new";
   var request = { phase: "preparing", controller: new AbortController(), sessionId: key, userId: null, pending: null, text: "" };
   chatComposer.request = request;
@@ -102,7 +127,7 @@ function submitChatComposer() {
       if (request.phase !== "generating" || !request.pending) return;
       request.text += delta;
       request.pending.content = request.text;
-      if (state.activeChatSessionId === request.sessionId) renderChatTab();
+      scheduleStreamingRender(request.sessionId);
     },
   }).then(function (outcome) {
     if (outcome && outcome.error && !outcome.inputPersisted) {
@@ -113,6 +138,7 @@ function submitChatComposer() {
     chatComposer.errors[key] = t("chat.composerError", { msg: formatChatErrorMessage(error) });
     return { error: error };
   }).finally(function () {
+    cancelStreamingRender();
     if (chatComposer.request === request) chatComposer.request = null;
     updateChatComposerState();
   });

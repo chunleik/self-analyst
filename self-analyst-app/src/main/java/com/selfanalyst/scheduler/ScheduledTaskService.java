@@ -387,7 +387,13 @@ public final class ScheduledTaskService implements AutoCloseable {
         if (current == null) return false;
         if (taskId != null && !taskId.equals(current.taskId())) return false;
         current.cancel();
+        runner.notifyChatGateReleased();
         return true;
+    }
+
+    /** Wakes any busy-yielding scheduled run immediately after interactive chat releases the gate. */
+    public void onChatGateReleased() {
+        runner.notifyChatGateReleased();
     }
 
     /** Hook called by ChatSessionDeletionCoordinator when a session is deleted. */

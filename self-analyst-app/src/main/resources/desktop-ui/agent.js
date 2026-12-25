@@ -75,11 +75,22 @@ function historyStateText(status) {
   var progress = status.generationProgress;
   var reasons = { quality: "timeline.historyQuality", period_budget: "timeline.periodBudgetPaused",
     global_budget: "timeline.dailyBudgetPaused", configuration: "timeline.summaryNeedsConfiguration",
-    input: "timeline.summaryInputPaused" };
+    input: "timeline.summaryInputPaused", interrupted: "timeline.historyInterrupted",
+    transport: "timeline.historyTransport", timeout: "timeline.historyTimeout" };
   return t(progress && reasons[progress.state] || keys[status.state] || "timeline.historyPending");
 }
 
-function historyProgressDetail(progress) {
+function formatRetryTime(progress) {
+  if (!progress || typeof progress !== "object") return "";
+  if (typeof progress.nextRetryAt !== "string" || progress.nextRetryAt.startsWith("9999-")
+      || !Number.isFinite(Date.parse(progress.nextRetryAt))) return "";
+  var retry = new Date(progress.nextRetryAt);
+  var zone = state.summary && state.summary.timezone;
+  try { return retry.toLocaleString(undefined, zone ? { timeZone: zone } : {}); }
+  catch (ignored) { return progress.nextRetryAt; }
+}
+
+function historyProgressDetail(progress, includeRetryAt) {
   if (!progress || typeof progress !== "object") return "";
   var html = "";
   if (Number.isFinite(progress.calls) && Number.isFinite(progress.maxCalls)) {
@@ -92,14 +103,11 @@ function historyProgressDetail(progress) {
   if (progress.reservedTokens > 0 || progress.estimatedCalls > 0) {
     html += '<div class="timeline-detail-text">' + escHtml(t("timeline.summaryBudgetEstimate")) + '</div>';
   }
-  if (typeof progress.nextRetryAt === "string" && !progress.nextRetryAt.startsWith("9999-")
-      && Number.isFinite(Date.parse(progress.nextRetryAt))) {
-    var retry = new Date(progress.nextRetryAt);
-    var zone = state.summary && state.summary.timezone;
-    var formatted;
-    try { formatted = retry.toLocaleString(undefined, zone ? { timeZone: zone } : {}); }
-    catch (ignored) { formatted = progress.nextRetryAt; }
-    html += '<div class="timeline-detail-text">' + escHtml(t("timeline.historyRetryAt", { time: formatted })) + '</div>';
+  if (includeRetryAt !== false) {
+    var formatted = formatRetryTime(progress);
+    if (formatted) {
+      html += '<div class="timeline-detail-text">' + escHtml(t("timeline.historyRetryAt", { time: formatted })) + '</div>';
+    }
   }
   return html;
 }
@@ -215,6 +223,10 @@ function renderTimeline() {
       html += '<div class="timeline-entry-summary">' + escHtml(t(partial.length
         ? "timeline.historyPartial" : "timeline.historyStatisticsOnly")) + '</div>';
       html += '<div class="timeline-entry-summary">' + escHtml(historyStateText(history)) + '</div>';
+      var historyRetry = formatRetryTime(history.generationProgress);
+      if (historyRetry) {
+        html += '<div class="timeline-entry-summary">' + escHtml(t("timeline.historyRetryAt", { time: historyRetry })) + '</div>';
+      }
     }
     html += summaryRepairButton(entry.repairTarget || history && history.repairTarget, idx, null, label);
     if (history && Array.isArray(history.dependencies)) {
@@ -277,7 +289,7 @@ function renderTimeline() {
       html += '</div>';
     });
     if (history) {
-      html += historyProgressDetail(history.generationProgress);
+      html += historyProgressDetail(history.generationProgress, false);
       (Array.isArray(history.dependencies) ? history.dependencies : []).forEach(function (dependency, dependencyIndex) {
         if (!dependency || typeof dependency !== "object") return;
         html += '<div class="timeline-detail-section">';

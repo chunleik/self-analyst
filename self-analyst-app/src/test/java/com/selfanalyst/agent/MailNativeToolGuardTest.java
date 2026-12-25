@@ -133,6 +133,9 @@ class MailNativeToolGuardTest {
             assertThrows(IllegalStateException.class, () ->
                     new MailNativeToolGuard(tool("propose_scheduled_task_delete", calls), () -> policy, () -> null)
                             .callAsync(param(id, true, Map.of("taskId", "t1"))).block());
+            assertThrows(IllegalStateException.class, () ->
+                    new MailNativeToolGuard(tool("run_scheduled_task", calls), () -> policy, () -> null)
+                            .callAsync(param(id, true, Map.of("taskId", "t1"))).block());
             assertEquals(1, calls.get());
         }
     }

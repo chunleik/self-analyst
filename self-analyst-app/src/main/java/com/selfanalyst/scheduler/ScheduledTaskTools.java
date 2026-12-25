@@ -9,6 +9,7 @@ import com.selfanalyst.scheduler.ScheduledTaskModels.ProposalAction;
 import com.selfanalyst.scheduler.ScheduledTaskModels.ScheduleKind;
 import com.selfanalyst.scheduler.ScheduledTaskModels.ScheduledTask;
 import com.selfanalyst.scheduler.ScheduledTaskModels.ScheduledTaskProposal;
+import com.selfanalyst.scheduler.ScheduledTaskModels.ScheduledTaskRun;
 import com.selfanalyst.scheduler.ScheduledTaskModels.TaskStatus;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
@@ -22,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 /**
  * Native Agent tools for proposing and inspecting scheduled tasks (SPEC-SCH-001, SPEC-AGT-SCH-001).
@@ -33,14 +35,23 @@ public final class ScheduledTaskTools {
 
     private final ScheduledTaskStore store;
     private final Clock clock;
+    private final Function<String, ScheduledTaskRun> manualRunTrigger;
 
     public ScheduledTaskTools(ScheduledTaskStore store) {
-        this(store, Clock.systemDefaultZone());
+        this(store, Clock.systemDefaultZone(), null);
     }
 
     public ScheduledTaskTools(ScheduledTaskStore store, Clock clock) {
+        this(store, clock, null);
+    }
+
+    public ScheduledTaskTools(
+            ScheduledTaskStore store,
+            Clock clock,
+            Function<String, ScheduledTaskRun> manualRunTrigger) {
         this.store = Objects.requireNonNull(store, "store");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.manualRunTrigger = manualRunTrigger;
     }
 
     @Tool(name = "propose_scheduled_task",
@@ -235,6 +246,37 @@ public final class ScheduledTaskTools {
         }).subscribeOn(Schedulers.boundedElastic());
     }
 
+    @Tool(name = "run_scheduled_task",
+            description = "在当前受管桌面会话中立即触发一次已有定时任务（MANUAL）。"
+                    + "请先通过 list_scheduled_tasks 获取目标 taskId。"
+                    + "仅支持触发已确认的非草稿定时任务，且同一时刻只能运行一个定时任务；"
+                    + "触发后会在后台隔离上下文中执行，并按任务配置将结果交付到目标会话或新建会话。")
+    public Mono<Map<String, Object>> runScheduledTask(
+            @ToolParam(name = "taskId", description = "目标定时任务 ID（通过 list_scheduled_tasks 获取）") String taskId,
+            ScheduledTaskExecution execution) {
+        return Mono.fromCallable(() -> {
+            requireManagedTurn(execution);
+            if (manualRunTrigger == null) {
+                throw new IllegalStateException("scheduled_task_service_unavailable");
+            }
+            ScheduledTask task = store.getTask(taskId)
+                    .orElseThrow(() -> new IllegalArgumentException("scheduled_task_not_found"));
+            ScheduledTaskRun run = manualRunTrigger.apply(task.id());
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("runId", run.id());
+            result.put("taskId", task.id());
+            result.put("taskName", task.name());
+            result.put("triggerType", run.triggerType().name());
+            result.put("status", run.status().name());
+            result.put("deliveryMode", task.deliveryMode().wireValue());
+            result.put("targetSessionId", task.targetSessionId());
+            result.put("deliveredToCurrentSession",
+                    task.deliveryMode() == DeliveryMode.BOUND_SESSION
+                            && execution.sessionId().equals(task.targetSessionId()));
+            return result;
+        }).subscribeOn(Schedulers.boundedElastic());
+    }
+
     private static void requireManagedTurn(ScheduledTaskExecution execution) {
         if (execution == null || !execution.managedDesktop()
                 || execution.sessionId() == null || execution.sessionId().isBlank()
@@ -244,7 +286,7 @@ public final class ScheduledTaskTools {
     }
 
     @Tool(name = "list_scheduled_tasks", readOnly = true,
-            description = "只读查看当前已保存的定时任务列表、状态、触发规则、提示词、下次运行时间和最近运行结果。")
+            description = "只读查看当前已保存的定时任务列表、状态、触发规则、提示词、下次运行时间和最近运行记录。")
     public Mono<Map<String, Object>> listScheduledTasks() {
         return Mono.fromCallable(() -> {
             List<Map<String, Object>> summaries = store.listTasks().stream().map(task -> {
@@ -260,7 +302,20 @@ public final class ScheduledTaskTools {
                 row.put("deliveryMode", task.deliveryMode().wireValue());
                 row.put("targetSessionId", task.targetSessionId());
                 row.put("nextRunAt", task.nextRunAt() == null ? null : task.nextRunAt().toString());
+                row.put("lastRunAt", task.lastRunAt() == null ? null : task.lastRunAt().toString());
                 row.put("lastRunStatus", task.lastRunStatus() == null ? null : task.lastRunStatus().name());
+                row.put("lastErrorCode", task.lastErrorCode());
+                List<Map<String, Object>> recentRuns = store.listRuns(task.id(), 5, 0).stream().map(run -> {
+                    Map<String, Object> runRow = new LinkedHashMap<>();
+                    runRow.put("id", run.id());
+                    runRow.put("triggerType", run.triggerType().name());
+                    runRow.put("status", run.status().name());
+                    runRow.put("startedAt", run.startedAt() == null ? null : run.startedAt().toString());
+                    runRow.put("finishedAt", run.finishedAt() == null ? null : run.finishedAt().toString());
+                    runRow.put("errorCode", run.errorCode());
+                    return runRow;
+                }).toList();
+                row.put("recentRuns", recentRuns);
                 return row;
             }).toList();
             return Map.<String, Object>of("tasks", summaries, "total", summaries.size());

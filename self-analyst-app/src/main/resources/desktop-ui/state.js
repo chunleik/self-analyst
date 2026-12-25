@@ -64,6 +64,8 @@ var state = {
   chatSessionLatestLoadRequestId: 0,
   chatSessionListReloadNeeded: false,
   chatSending: false,
+  chatDrawerOpen: null,
+  chatDrawerReturnFocus: null,
   chatContextToggles: { currentStatus: true, futureTasks: true },
   memoryItems: [],
   memoryLoading: false,

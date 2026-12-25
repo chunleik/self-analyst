@@ -141,7 +141,7 @@ class OntologyServiceTest {
                 sql.execute("CREATE TRIGGER refuse_update BEFORE UPDATE ON user_state BEGIN SELECT RAISE(ABORT,'test failure'); END");
             }
             Entity p = new Entity("manual:1", "project", "Project", "", List.of(), "manual", "", null, null, List.of(), Map.of());
-            assertThrows(IllegalStateException.class, () -> store.saveUsers(new UserState(Map.of(p.id(), p), Map.of(), Map.of())));
+            assertThrows(IllegalStateException.class, () -> store.saveUsers(new UserState(Map.of(p.id(), p), Map.of(), Map.of(), Set.of(), List.of())));
             assertTrue(store.users().entities().isEmpty());
             store.replaceProjection(snapshot(activity("a", "Still usable", 0)));
             assertEquals(1, store.projection().entities().size());
@@ -164,6 +164,75 @@ class OntologyServiceTest {
     @Test void sourceSnapshotRejectsDanglingRelationsBeforePublication() {
         assertThrows(IllegalArgumentException.class, () -> new Snapshot(List.of(activity("a", "Activity", 0)),
                 List.of(new Assertion("a", "relatedTo", "missing", "inferred", "wiki", "accepted", null, null, List.of())), Map.of()));
+    }
+
+    @Test void workspaceDismissalPreferencesBatchAndUndoWorkAtomically() {
+        var input = new AtomicReference<>(snapshot(
+                activity("a1", "FOAF ontology design", 0),
+                activity("a2", "Team sync chat", 1),
+                activity("a3", "Daily report metrics", 1)));
+        String undoToken;
+        String prefId;
+        try (var s = service(input)) {
+            Entity existing = s.saveEntity(null, "project", "SelfAnalyst", "", List.of());
+            WorkspaceView before = s.workspace();
+            assertEquals(3, before.pendingCount());
+            assertEquals(0, before.dismissedCount());
+
+            BatchPlan plan = new BatchPlan(
+                    List.of(new NewProjectSpec("new:report", "Metrics Automation", "Daily summaries", List.of("metrics"))),
+                    List.of(new AliasAddition(existing.id(), "FOAF")),
+                    List.of(
+                            new ActivityDecision("a1", "assign", existing.id()),
+                            new ActivityDecision("a2", "dismiss", ""),
+                            new ActivityDecision("a3", "assign", "new:report"),
+                            new ActivityDecision("vanished", "assign", existing.id())),
+                    List.of("FOAF and ontology research belong to SelfAnalyst"));
+            BatchResult result = s.applyBatch(plan);
+            undoToken = result.undoToken();
+            assertEquals(1, result.createdProjects().size());
+            assertEquals(2, result.assignedCount());
+            assertEquals(1, result.dismissedCount());
+            assertEquals(1, result.skippedCount());
+            assertEquals(1, result.addedPreferences().size());
+            prefId = result.addedPreferences().getFirst().id();
+
+            WorkspaceView after = s.workspace();
+            assertEquals(0, after.pendingCount());
+            assertEquals(1, after.dismissedCount());
+            assertEquals(1, after.preferences().size());
+            assertEquals(2, after.projects().size());
+            assertEquals("dismissed", after.activities().stream().filter(a -> a.id().equals("a2")).findFirst().orElseThrow().status());
+
+            // Undo rolls back everything cleanly
+            s.undoBatch(undoToken);
+            WorkspaceView rolledBack = s.workspace();
+            assertEquals(3, rolledBack.pendingCount());
+            assertEquals(0, rolledBack.dismissedCount());
+            assertEquals(0, rolledBack.preferences().size());
+            assertEquals(1, rolledBack.projects().size());
+
+            // Re-apply, then perform an intervening edit; undo must throw UndoConflictException
+            BatchResult second = s.applyBatch(plan);
+            s.setActivityDismissed("a2", false);
+            assertThrows(UndoConflictException.class, () -> s.undoBatch(second.undoToken()));
+
+            // Re-dismiss a2, verify persistence across rebuild and restart, then delete preference
+            s.setActivityDismissed("a2", true);
+            s.rebuild();
+            assertEquals(1, s.workspace().dismissedCount());
+            assertEquals(0, search(s, "activity", null, true).total());
+            s.deletePreference(second.addedPreferences().getFirst().id());
+            assertTrue(s.preferences().isEmpty());
+            assertNotNull(prefId);
+        }
+        try (var s = service(input)) {
+            WorkspaceView restarted = s.workspace();
+            assertEquals(1, restarted.dismissedCount());
+            assertTrue(restarted.preferences().isEmpty());
+            s.assignActivity("a2", restarted.projects().getFirst().id());
+            assertEquals(0, s.workspace().dismissedCount());
+        }
     }
 
 }

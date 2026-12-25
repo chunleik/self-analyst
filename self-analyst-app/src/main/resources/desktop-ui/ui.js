@@ -142,6 +142,9 @@ function switchTab(tab) {
   if (knowledgeTab) knowledgeTab.classList.toggle("active", tab === "knowledge");
   if (tab === "knowledge" && typeof openKnowledge === "function") openKnowledge();
 
+  if (tab !== "chat" && typeof closeChatPanelDrawer === "function") {
+    closeChatPanelDrawer({ restoreFocus: false });
+  }
   if (typeof syncChatIntegrationApprovals === "function") syncChatIntegrationApprovals();
   if (tab === "chat") {
     // ensureActiveChatSession may create a session asynchronously; re-render

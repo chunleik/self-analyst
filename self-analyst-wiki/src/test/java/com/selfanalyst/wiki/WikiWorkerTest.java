@@ -612,6 +612,122 @@ class WikiWorkerTest {
         assertEquals(WikiStatus.SUMMARIZED, store.query(start, week.periodEnd(), WikiLevel.WEEK).get(0).status());
     }
 
+    @Test
+    void shutdownInterruptionPreservesPendingStatusAndDoesNotCountFailure(@TempDir Path dir) throws Exception {
+        store = new WikiStore(dir.resolve("wiki.db"));
+        awDatabase = new Database(dir.resolve("events"));
+        var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
+        Instant now = Instant.parse("2026-09-21T05:00:00Z");
+        Instant start = now.minusSeconds(3600);
+        String bucket = "watcher-window_" + java.net.InetAddress.getLocalHost().getHostName();
+        events.insertEvent(bucket, new com.selfanalyst.events.model.Event(
+                start.plusSeconds(600), 120, Map.of("app", "Editor", "title", "Order module")));
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var period = new WikiPeriod(WikiLevel.HOUR, start, now, "UTC");
+        try (var ledger = new WikiGenerationStore(dir.resolve("generation.db"))) {
+            var pipeline = new WikiSummaryPipeline(() -> new WikiSummaryPipeline.Session() {
+                public String identity() { return "shutdown-test-model"; }
+                public String complete(String prompt, Duration timeout) {
+                    started.countDown();
+                    try {
+                        Thread.sleep(60_000);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException("interrupted", interrupted);
+                    }
+                    return WikiSummaryPipelineTest.groundedResponse(prompt);
+                }
+            }, new WikiSummaryPipeline.Limits(24000, 32000, 6), ledger, WikiGenerationStore.BudgetLimits.defaults());
+            worker = new WikiWorker(store, new WikiFactBuilder(events, 24000), pipeline, ZoneId.of("UTC"),
+                    Duration.ofSeconds(30), 1, false, null, () -> now);
+            worker.start();
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            worker.shutdown();
+            worker = null;
+            WikiEntry entry = store.query(start, now, WikiLevel.HOUR).getFirst();
+            assertEquals(WikiStatus.PENDING, entry.status());
+            assertEquals(0, entry.retryCount());
+            org.junit.jupiter.api.Assertions.assertNull(entry.nextRetryAt());
+            org.junit.jupiter.api.Assertions.assertNull(entry.lastError());
+            assertEquals(1, ledger.snapshot(WikiGenerationStore.periodKey(period)).calls());
+        }
+    }
+
+    @Test
+    void shutdownInterruptionPreservesExistingFailedEntryWithoutIncrementingRetry(@TempDir Path dir) throws Exception {
+        store = new WikiStore(dir.resolve("wiki.db"));
+        awDatabase = new Database(dir.resolve("events"));
+        var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
+        Instant now = Instant.parse("2026-09-21T05:00:00Z");
+        Instant start = now.minusSeconds(3600);
+        Instant priorRetry = now.minusSeconds(60);
+        String priorError = "WIKI_EVIDENCE_UNSUPPORTED_CLAIM:summary";
+        store.upsert(new WikiEntry("failed-hour", WikiLevel.HOUR, start, now, "UTC", WikiStatus.FAILED,
+                null, null, List.of(), new WikiEntry.WikiMetrics(0, 0, 0, List.of(), Map.of()),
+                List.of(), null, null, 1, priorRetry, priorError,
+                start, start, null));
+        String bucket = "watcher-window_" + java.net.InetAddress.getLocalHost().getHostName();
+        events.insertEvent(bucket, new com.selfanalyst.events.model.Event(
+                start.plusSeconds(600), 120, Map.of("app", "Editor", "title", "Order module")));
+        var started = new java.util.concurrent.CountDownLatch(1);
+        try (var ledger = new WikiGenerationStore(dir.resolve("generation.db"))) {
+            var pipeline = new WikiSummaryPipeline(() -> new WikiSummaryPipeline.Session() {
+                public String identity() { return "shutdown-retry-model"; }
+                public String complete(String prompt, Duration timeout) {
+                    started.countDown();
+                    try {
+                        Thread.sleep(60_000);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException("interrupted", interrupted);
+                    }
+                    return WikiSummaryPipelineTest.groundedResponse(prompt);
+                }
+            }, new WikiSummaryPipeline.Limits(24000, 32000, 6), ledger, WikiGenerationStore.BudgetLimits.defaults());
+            worker = new WikiWorker(store, new WikiFactBuilder(events, 24000), pipeline, ZoneId.of("UTC"),
+                    Duration.ofSeconds(30), 1, false, null, () -> now);
+            worker.start();
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            worker.shutdown();
+            worker = null;
+            WikiEntry entry = store.query(start, now, WikiLevel.HOUR).getFirst();
+            assertEquals(WikiStatus.FAILED, entry.status());
+            assertEquals(1, entry.retryCount());
+            assertEquals(priorError, entry.lastError());
+            assertEquals(priorRetry, entry.nextRetryAt());
+        }
+    }
+
+    @Test
+    void runtimeInterruptWhileRunningStillRecordsRetryableFailure(@TempDir Path dir) throws Exception {
+        store = new WikiStore(dir.resolve("wiki.db"));
+        awDatabase = new Database(dir.resolve("events"));
+        var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
+        Instant now = Instant.parse("2026-09-21T05:00:00Z");
+        Instant start = now.minusSeconds(3600);
+        String bucket = "watcher-window_" + java.net.InetAddress.getLocalHost().getHostName();
+        events.insertEvent(bucket, new com.selfanalyst.events.model.Event(
+                start.plusSeconds(600), 120, Map.of("app", "Editor", "title", "Order module")));
+        try (var ledger = new WikiGenerationStore(dir.resolve("generation.db"))) {
+            var pipeline = new WikiSummaryPipeline(() -> new WikiSummaryPipeline.Session() {
+                public String identity() { return "runtime-interrupt-model"; }
+                public String complete(String prompt, Duration timeout) {
+                    throw new WikiSummaryPipeline.CallFailure(
+                            WikiSummaryPipeline.FailureKind.INTERRUPTED, "WIKI_SYNTHESIS_INTERRUPTED", false);
+                }
+            }, new WikiSummaryPipeline.Limits(24000, 32000, 6), ledger, WikiGenerationStore.BudgetLimits.defaults());
+            worker = new WikiWorker(store, new WikiFactBuilder(events, 24000), pipeline, ZoneId.of("UTC"),
+                    Duration.ofSeconds(5), 3600, false, null, () -> now);
+            worker.start();
+            worker.processOneRound();
+            WikiEntry entry = store.query(start, now, WikiLevel.HOUR).getFirst();
+            assertEquals(WikiStatus.FAILED, entry.status());
+            assertEquals(1, entry.retryCount());
+            assertEquals("interrupted", WikiGenerationProgress.state(entry));
+            org.junit.jupiter.api.Assertions.assertNotNull(entry.nextRetryAt());
+        }
+    }
+
     private static WikiEntry entry(String id, WikiLevel level, Instant start,
                                    Instant end, WikiStatus status) {
         return new WikiEntry(id, level, start, end, "UTC", status,

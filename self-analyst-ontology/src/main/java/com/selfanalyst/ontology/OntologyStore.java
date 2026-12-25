@@ -23,7 +23,7 @@ public final class OntologyStore implements AutoCloseable {
                 sql.execute("PRAGMA busy_timeout=5000");
                 int version;
                 try (ResultSet row = sql.executeQuery("PRAGMA user_version")) { version = row.getInt(1); }
-                if ((existed && version != 1) || (!existed && version != 0)) throw new SQLException("Unsupported ontology format");
+                if ((existed && version != 2) || (!existed && version != 0)) throw new SQLException("Unsupported ontology format");
                 try (ResultSet row = sql.executeQuery("PRAGMA quick_check")) {
                     if (!row.next() || !"ok".equals(row.getString(1))) throw new SQLException("Invalid ontology database");
                 }
@@ -33,7 +33,7 @@ public final class OntologyStore implements AutoCloseable {
                     sql.execute("CREATE TABLE projection (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)");
                     write("user_state", UserState.empty());
                     write("projection", Snapshot.empty());
-                    sql.execute("PRAGMA user_version=1");
+                    sql.execute("PRAGMA user_version=2");
                     connection.commit();
                     connection.setAutoCommit(true);
                 }

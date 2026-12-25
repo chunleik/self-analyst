@@ -14,6 +14,8 @@ var deepChatAdapterState = {
   deferredSyncElement: null,
   readyPromise: null,
   signature: null,
+  renderedMeta: null,
+  renderedMessages: null,
   inputStateKey: null,
   requestSessionId: null,
   transientErrors: Object.create(null),
@@ -91,6 +93,8 @@ function observeDeepChatRenders(element) {
     if (!messages || messages === deepChatAdapterState.messagesElement) return;
     deepChatAdapterState.messagesElement = messages;
     deepChatAdapterState.signature = null;
+    deepChatAdapterState.renderedMeta = null;
+    deepChatAdapterState.renderedMessages = null;
     if (syncQueued) return;
     syncQueued = true;
     Promise.resolve().then(function () {
@@ -108,6 +112,8 @@ function configureDeepChat(element) {
   deepChatAdapterState.configuredElement = element;
   deepChatAdapterState.renderedElement = null;
   deepChatAdapterState.signature = null;
+  deepChatAdapterState.renderedMeta = null;
+  deepChatAdapterState.renderedMessages = null;
   deepChatAdapterState.inputStateKey = null;
   deepChatAdapterState.draftKey = null;
   observeDeepChatRenders(element);
@@ -117,6 +123,8 @@ function configureDeepChat(element) {
     deepChatAdapterState.renderedElement = element;
     markDeepChatUpgradeReady(element);
     deepChatAdapterState.signature = null;
+    deepChatAdapterState.renderedMeta = null;
+    deepChatAdapterState.renderedMessages = null;
     Promise.resolve().then(function () {
       if (deepChatElement() === element) renderChatTab();
     });
@@ -136,6 +144,8 @@ function configureDeepChat(element) {
         markDeepChatUpgradeReady(element);
       }
       deepChatAdapterState.signature = null;
+      deepChatAdapterState.renderedMeta = null;
+      deepChatAdapterState.renderedMessages = null;
       renderChatTab();
     }, 50);
   }
@@ -299,7 +309,8 @@ function deepChatRequestText(body) {
 
 function handleDeepChatRequest(body, signals) {
   var text = deepChatRequestText(body);
-  if ((!text && !(typeof chatHasImages === "function" && chatHasImages())) || state.chatSending) {
+  var hasAttach = typeof chatHasAttachments === "function" ? chatHasAttachments() : (typeof chatHasImages === "function" && chatHasImages());
+  if ((!text && !hasAttach) || state.chatSending) {
     signals.onResponse({ error: t("common.unknownError") });
     return;
   }
@@ -512,6 +523,13 @@ function deepChatMessagesSignature(session, messages) {
   });
 }
 
+function isDeepChatNearBottom(element) {
+  var scroller = element && element.shadowRoot && typeof element.shadowRoot.querySelector === "function"
+    ? element.shadowRoot.querySelector("#messages") : null;
+  if (!scroller) return true;
+  return (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) <= 80;
+}
+
 function renderDeepChatThread() {
   if (deepChatAdapterState.upgradeFailed) return false;
   var element = deepChatElement();
@@ -530,19 +548,61 @@ function renderDeepChatThread() {
   var signature = deepChatMessagesSignature(session, messages);
   if (signature === deepChatAdapterState.signature) return true;
   deepChatAdapterState.signature = signature;
-  element.clearMessages(false);
-  for (var i = 0; i < messages.length; i++) {
-    element.addMessage(messages[i], true);
+
+  var metaKey = JSON.stringify({
+    sessionId: session ? session.id : null,
+    loaded: !!(session && session.messagesLoaded),
+    loadError: session && session.messagesLoadError,
+  });
+  var serialized = messages.map(function (m) { return JSON.stringify(m); });
+  var prev = deepChatAdapterState.renderedMessages;
+  var sameSession = deepChatAdapterState.renderedMeta === metaKey && Array.isArray(prev);
+  var wasNearBottom = isDeepChatNearBottom(element);
+  var shouldScroll = !sameSession || wasNearBottom;
+  var updatedIncrementally = false;
+
+  if (sameSession && messages.length > 0 && messages.length === prev.length &&
+      typeof element.updateMessage === "function") {
+    var prefixMatches = true;
+    for (var p = 0; p < messages.length - 1; p++) {
+      if (prev[p] !== serialized[p]) { prefixMatches = false; break; }
+    }
+    if (prefixMatches) {
+      element.updateMessage(messages[messages.length - 1], messages.length - 1);
+      updatedIncrementally = true;
+    }
+  } else if (sameSession && messages.length > prev.length) {
+    var appendMatches = true;
+    for (var q = 0; q < prev.length; q++) {
+      if (prev[q] !== serialized[q]) { appendMatches = false; break; }
+    }
+    if (appendMatches) {
+      for (var k = prev.length; k < messages.length; k++) {
+        element.addMessage(messages[k], true);
+      }
+      updatedIncrementally = true;
+    }
   }
+
+  if (!updatedIncrementally) {
+    element.clearMessages(false);
+    for (var i = 0; i < messages.length; i++) {
+      element.addMessage(messages[i], true);
+    }
+  }
+
+  deepChatAdapterState.renderedMeta = metaKey;
+  deepChatAdapterState.renderedMessages = serialized;
   if (typeof mountChatDocuments === "function") mountChatDocuments();
   if (typeof mountScheduledTaskCards === "function") mountScheduledTaskCards();
   if (typeof mountSummaryRepair === "function") mountSummaryRepair();
+  if (typeof hydrateChatMessageImages === "function") hydrateChatMessageImages();
   var transientError = session ? deepChatTransientError(session.id) : null;
   if (transientError && transientError.draft && !transientError.draftApplied) {
     transientError.draftApplied = true;
     applyDeepChatDraft(element, transientError.draft, session.id);
   }
-  if (typeof element.scrollToBottom === "function") element.scrollToBottom();
+  if (shouldScroll && typeof element.scrollToBottom === "function") element.scrollToBottom();
   return true;
 }
 

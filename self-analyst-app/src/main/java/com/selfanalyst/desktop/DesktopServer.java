@@ -55,6 +55,7 @@ public class DesktopServer {
     private final com.selfanalyst.observability.ObservabilityService observability;
     private final DesktopObservabilityController observabilityCtrl;
     private com.selfanalyst.ontology.OntologyService ontology;
+    private com.selfanalyst.ontology.OntologyClarificationService ontologyClarification;
     private com.selfanalyst.scheduler.ScheduledTaskService scheduledTasks;
     private DesktopScheduledTaskController scheduledTaskCtrl;
 
@@ -180,6 +181,7 @@ public class DesktopServer {
         } catch (Exception failure) {
             log.warn("Document service unavailable: {}", failure.getClass().getSimpleName());
         }
+        if (agent != null) agent.registerChatAttachmentTools(chatSessionStore.files());
         this.documentCtrl = documentController;
         var repairFacts = eventStore == null ? null : new com.selfanalyst.wiki.WikiFactBuilder(
                 eventStore, config.wikiPromptMaxContentChars(), () -> 0L, privacy);
@@ -196,7 +198,6 @@ public class DesktopServer {
         com.selfanalyst.scheduler.ScheduledTaskStore scheduledTaskStore = null;
         try {
             scheduledTaskStore = new com.selfanalyst.scheduler.ScheduledTaskStore(memoryDir);
-            if (agent != null) agent.registerScheduledTaskTools(scheduledTaskStore);
         } catch (RuntimeException failure) {
             log.warn("Scheduled task store unavailable: {}", failure.getMessage());
             scheduledTaskStore = null;
@@ -267,10 +268,15 @@ public class DesktopServer {
                     new com.selfanalyst.ontology.OntologyStore(memoryDir.resolve("ontology.db")),
                     new com.selfanalyst.ontology.OntologySources(wikiStore, memorySource,
                             privacy));
+            ontologyClarification = new com.selfanalyst.ontology.OntologyClarificationService(
+                    ontology,
+                    com.selfanalyst.ontology.OntologyClarificationService.fromAgent(agent),
+                    config.effectiveLanguage());
             if (agent != null) agent.registerOntologyTools(ontology);
         } catch (RuntimeException failure) {
             if (ontology != null) ontology.close();
             ontology = null;
+            ontologyClarification = null;
             log.warn("Ontology unavailable: {}", failure.getClass().getSimpleName());
         }
         if (longTermMemoryService != null && agent != null) {
@@ -324,6 +330,10 @@ public class DesktopServer {
             this.scheduledTasks = new com.selfanalyst.scheduler.ScheduledTaskService(
                     finalScheduledStore, chatSessionStore, agent, integrations);
             this.scheduledTasks.start();
+            if (agent != null) {
+                agent.setChatGateReleaseListener(this.scheduledTasks::onChatGateReleased);
+                agent.registerScheduledTaskTools(finalScheduledStore, this.scheduledTasks::triggerManualRun);
+            }
         }
         this.scheduledTaskCtrl = new DesktopScheduledTaskController(this.scheduledTasks);
     }
@@ -341,12 +351,16 @@ public class DesktopServer {
         app.get(mcpPath, localMcp::handle);
         app.delete(mcpPath, localMcp::handle);
         observabilityCtrl.register(app);
-        new DesktopOntologyController(ontology).register(app);
+        new DesktopOntologyController(ontology, ontologyClarification).register(app);
         var imageCtrl = new com.selfanalyst.desktop.controller.DesktopChatImageController(chatSessionStore.images());
         chatSessionStore.images().startMaintenance();
         app.post("/desktop/chat/sessions/{id}/images", imageCtrl::upload);
         app.get("/desktop/chat/sessions/{id}/images/{image}", imageCtrl::content);
         app.delete("/desktop/chat/sessions/{id}/images/{image}", imageCtrl::delete);
+        var chatFileCtrl = new com.selfanalyst.desktop.controller.DesktopChatFileController(chatSessionStore.files());
+        chatSessionStore.files().startMaintenance();
+        app.post("/desktop/chat/sessions/{id}/files", chatFileCtrl::upload);
+        app.delete("/desktop/chat/sessions/{id}/files/{file}", chatFileCtrl::delete);
         app.get("/desktop-ui/locales/{file}", ctx -> {
             String file = ctx.pathParam("file");
             boolean supported = com.selfanalyst.i18n.LanguageRegistry.bundled().supported().stream()

@@ -32,6 +32,12 @@ public final class OntologyClarificationService {
     private static final int MAX_CLUSTERS = 30;
     private static final int MAX_PREVIEW_SAMPLES = 12;
     private static final int MAX_CLUSTER_APPS = 4;
+    private static final int MAX_SNIPPET_DESCRIPTION_CHARS = 500;
+    private static final int MAX_SNIPPET_EVIDENCE = 5;
+    private static final int MAX_SNIPPET_EVIDENCE_CHARS = 160;
+    private static final int MAX_FOLLOWUP_SUMMARY_CHARS = 300;
+    private static final int MAX_FOLLOWUP_EVIDENCE = 4;
+    private static final int MAX_FOLLOWUP_EVIDENCE_CHARS = 120;
     private static final int MAX_PROMPT_PROJECTS = 30;
     private static final int MAX_PROMPT_MEMORY_PROJECTS = 20;
     private static final int MAX_MEMORY_PROJECT_NAME_CHARS = 60;
@@ -86,7 +92,17 @@ public final class OntologyClarificationService {
     }
 
     public record OptionView(String key, String title, String description, boolean recommended) {}
-    public record ActivitySnippet(String id, String title, Instant start, Instant end, List<String> apps) {}
+    public record ActivitySnippet(String id, String title, String description, Instant start, Instant end,
+                                  List<String> apps, List<String> evidence) {
+        public ActivitySnippet {
+            description = description == null ? "" : clip(description.strip(), MAX_SNIPPET_DESCRIPTION_CHARS);
+            apps = apps == null ? List.of() : List.copyOf(apps);
+            evidence = evidence == null ? List.of() : List.copyOf(evidence);
+        }
+        public ActivitySnippet(String id, String title, Instant start, Instant end, List<String> apps) {
+            this(id, title, "", start, end, apps, List.of());
+        }
+    }
     public record FollowUpView(String userText, String assistantReply) {}
     public record QuestionView(String id, String category, String inferredProject, String prompt,
                                List<ActivitySnippet> activities, int totalActivityCount,
@@ -1005,7 +1021,27 @@ public final class OntologyClarificationService {
     }
 
     private ActivitySnippet toSnippet(WorkspaceActivity a) {
-        return new ActivitySnippet(a.id(), a.title(), a.start(), a.end(), a.apps());
+        String desc = a.description() == null ? "" : clip(a.description().strip(), MAX_SNIPPET_DESCRIPTION_CHARS);
+        List<String> evidence = extractAvailableEvidence(a.evidence(), MAX_SNIPPET_EVIDENCE, MAX_SNIPPET_EVIDENCE_CHARS);
+        return new ActivitySnippet(a.id(), a.title(), desc, a.start(), a.end(), a.apps(), evidence);
+    }
+
+    private static List<String> extractAvailableEvidence(List<Evidence> raw, int maxItems, int maxChars) {
+        if (raw == null || raw.isEmpty() || maxItems <= 0) return List.of();
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        List<String> out = new ArrayList<>();
+        for (Evidence ev : raw) {
+            if (ev == null || !ev.available()) continue;
+            String text = ev.text() == null ? "" : ev.text().strip();
+            if (text.isEmpty()) continue;
+            String clipped = clip(text, maxChars).strip();
+            if (clipped.isEmpty()) continue;
+            if (seen.add(normalize(clipped))) {
+                out.add(clipped);
+                if (out.size() >= maxItems) break;
+            }
+        }
+        return List.copyOf(out);
     }
 
     private String buildStartPrompt(List<ActivityCluster> clusters, List<WorkspaceProject> projects,
@@ -1087,7 +1123,22 @@ public final class OntologyClarificationService {
         qMap.put("affectedActivities", question.activityIds().stream()
                 .limit(MAX_PREVIEW_SAMPLES)
                 .map(session.allPendingById::get).filter(Objects::nonNull)
-                .map(a -> Map.of("title", clip(a.title(), 120), "apps", a.apps()))
+                .map(a -> {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("title", clip(a.title(), 120));
+                    if (a.start() != null) {
+                        row.put("date", a.start().atZone(ZoneOffset.UTC).toLocalDate().toString());
+                    }
+                    row.put("apps", a.apps() == null ? List.of() : a.apps());
+                    if (a.description() != null && !a.description().isBlank()) {
+                        row.put("summary", clip(a.description().strip(), MAX_FOLLOWUP_SUMMARY_CHARS));
+                    }
+                    List<String> evs = extractAvailableEvidence(a.evidence(), MAX_FOLLOWUP_EVIDENCE, MAX_FOLLOWUP_EVIDENCE_CHARS);
+                    if (!evs.isEmpty()) {
+                        row.put("evidence", evs);
+                    }
+                    return row;
+                })
                 .toList());
         sb.append("\nCurrent question:\n").append(toJson(qMap));
 

@@ -240,4 +240,75 @@ class DesktopOntologyHttpTest {
             server.stop();
         }
     }
+
+    @Test void clarificationStartAndProposalSerializeDescriptionAndAvailableEvidence() throws Exception {
+        EventServer server = new EventServer(root.resolve("events-preview"), 0, "ontology-test-token");
+        Entity a1 = new Entity("p-act1", "activity", "泛化活动标题", "具体开发了本体预览接口与线索裁剪", List.of(), "wiki", "e1",
+                Instant.parse("2026-12-25T02:00:00Z"), Instant.parse("2026-12-25T03:00:00Z"),
+                List.of(
+                        new Evidence("wiki:1/f1", "VS Code — OntologyClarificationService.java", true),
+                        new Evidence("wiki:1/f2", "Hidden unavailable clue", false)
+                ), Map.of());
+        Entity a2 = new Entity("p-act2", "activity", "闲聊", "午休闲聊", List.of(), "wiki", "e2",
+                Instant.parse("2026-12-25T04:00:00Z"), Instant.parse("2026-12-25T05:00:00Z"),
+                List.of(new Evidence("wiki:2/f1", "WeChat — 群聊", true)), Map.of());
+        Entity a3 = new Entity("p-act3", "activity", "调研", "新方案待定", List.of(), "wiki", "e3",
+                Instant.parse("2026-12-25T06:00:00Z"), Instant.parse("2026-12-25T07:00:00Z"),
+                List.of(new Evidence("wiki:3/f1", "Chrome — 架构对比", true)), Map.of());
+
+        try (var ontology = new OntologyService(new OntologyStore(root.resolve("ontology-preview.db")),
+                () -> new Snapshot(List.of(a1, a2, a3), List.of(), Map.of("wiki", "current", "memory", "current")))) {
+            Entity proj = ontology.saveEntity(null, "project", "SelfAnalyst", "", List.of());
+            AtomicInteger calls = new AtomicInteger();
+            var clarification = new OntologyClarificationService(ontology, new OntologyClarificationService.LlmCompleter() {
+                @Override public boolean available() { return true; }
+                @Override public String complete(String prompt, Duration timeout) {
+                    if (calls.getAndIncrement() == 0) {
+                        return """
+                                {"questions":[{"id":"q1","category":"Work","prompt":"归类？","activityIds":["p-act1","p-act2","p-act3"],
+                                "options":[{"key":"ok","title":"应用","description":"d","recommended":true},
+                                {"key":"no","title":"跳过","description":"d","recommended":false}]}]}
+                                """;
+                    }
+                    return """
+                            {"newProjects":[],"assignments":[{"activityId":"p-act1","projectId":"%s"}],
+                            "dismissedActivityIds":["p-act2"],"deferredActivityIds":["p-act3"],
+                            "aliasAdditions":[],"newPreferences":[]}
+                            """.formatted(proj.id());
+                }
+            }, Lang.chinese());
+
+            server.configureRoutes(new DesktopOntologyController(ontology, clarification)::register);
+            server.start();
+            base = "http://localhost:" + server.port() + "/desktop/ontology";
+
+            var started = request("POST", "/clarify/start", "{}", true);
+            assertEquals(200, started.statusCode());
+            var startJson = json.readTree(started.body());
+            String sessionId = startJson.path("sessionId").asText();
+            var qAct0 = startJson.path("questions").get(0).path("activities").get(0);
+            assertEquals("具体开发了本体预览接口与线索裁剪", qAct0.path("description").asText());
+            assertEquals(1, qAct0.path("evidence").size());
+            assertEquals("VS Code — OntologyClarificationService.java", qAct0.path("evidence").get(0).asText());
+
+            var answered = request("POST", "/clarify/" + sessionId + "/answer",
+                    json.writeValueAsString(Map.of("questionId", "q1", "optionKey", "ok", "freeText", "")), true);
+            assertEquals(200, answered.statusCode());
+            var proposal = json.readTree(answered.body()).path("proposal");
+            var groupAct = proposal.path("projectGroups").get(0).path("activities").get(0);
+            assertEquals("具体开发了本体预览接口与线索裁剪", groupAct.path("description").asText());
+            assertEquals(1, groupAct.path("evidence").size());
+            assertEquals("VS Code — OntologyClarificationService.java", groupAct.path("evidence").get(0).asText());
+
+            var dismissedAct = proposal.path("dismissedActivities").get(0);
+            assertEquals("午休闲聊", dismissedAct.path("description").asText());
+            assertEquals("WeChat — 群聊", dismissedAct.path("evidence").get(0).asText());
+
+            var deferredAct = proposal.path("deferredActivities").get(0);
+            assertEquals("新方案待定", deferredAct.path("description").asText());
+            assertEquals("Chrome — 架构对比", deferredAct.path("evidence").get(0).asText());
+        } finally {
+            server.stop();
+        }
+    }
 }

@@ -4,13 +4,15 @@ var knowledge = {
   mounted: false,
   generation: 0,
   showRules: false,
+  showPeriodHelp: false,
   workspace: null,
   undoToken: null,
+  undoSummary: "",
   inferredPreview: null,
   inferredSelected: null,
   inferredExpanded: null,
   inferredBusy: false,
-  organizer: { active: false, session: null, revisitIndex: -1, busy: false, error: "", requestId: 0, mode: "clarify" }
+  organizer: { active: false, session: null, revisitIndex: -1, busy: false, error: "", requestId: 0, mode: "clarify", previewExpanded: {} }
 };
 
 function ontologyRequest(path, method, body) {
@@ -64,13 +66,33 @@ function mountKnowledge() {
   );
 
   var controls = knowledgeNode("div", null, "knowledge-controls");
+  knowledge.periodHelpBtn = knowledgeButton(t("ontology.periodHelp"), function () {
+    knowledge.showPeriodHelp = !knowledge.showPeriodHelp;
+    renderKnowledge();
+  }, "btn btn-outline knowledge-help-toggle");
+  knowledge.periodHelpBtn.setAttribute("aria-expanded", "false");
+
   knowledge.rulesBtn = knowledgeButton(t("ontology.rulesButton", { count: 0 }), function () {
     knowledge.showRules = !knowledge.showRules;
     renderKnowledge();
   }, "btn btn-outline knowledge-rules-toggle");
-  controls.append(knowledge.rulesBtn);
+  knowledge.rulesBtn.setAttribute("aria-expanded", "false");
+
+  controls.append(knowledge.periodHelpBtn, knowledge.rulesBtn);
   header.append(titleWrap, controls);
   root.append(header);
+
+  knowledge.periodHelpPanel = knowledgeNode("section", null, "knowledge-help-panel");
+  knowledge.periodHelpPanel.hidden = true;
+  knowledge.periodHelpPanel.append(knowledgeNode("p", t("ontology.periodNote"), "knowledge-muted"));
+  knowledge.omitted = knowledgeNode("p", "", "knowledge-muted");
+  knowledge.omitted.hidden = true;
+  knowledge.periodHelpPanel.append(knowledge.omitted);
+  root.append(knowledge.periodHelpPanel);
+
+  knowledge.rulesPanel = knowledgeNode("section", null, "knowledge-rules-panel");
+  knowledge.rulesPanel.hidden = true;
+  root.append(knowledge.rulesPanel);
 
   var message = knowledgeNode("p", "", "knowledge-status");
   message.id = "knowledge-message";
@@ -80,23 +102,14 @@ function mountKnowledge() {
 
   knowledge.undoBar = knowledgeNode("div", null, "knowledge-undo-bar");
   knowledge.undoBar.hidden = true;
+  knowledge.undoBar.setAttribute("role", "status");
+  knowledge.undoBar.setAttribute("aria-live", "polite");
   root.append(knowledge.undoBar);
 
   knowledge.coverage = knowledgeNode("p", "", "knowledge-warning");
   knowledge.coverage.hidden = true;
   knowledge.coverage.setAttribute("role", "status");
   root.append(knowledge.coverage);
-
-  var periodHelp = knowledgeNode("details", null, "knowledge-period-help");
-  periodHelp.append(knowledgeNode("summary", t("ontology.periodHelp")), knowledgeNode("p", t("ontology.periodNote")));
-  knowledge.omitted = knowledgeNode("p", "");
-  knowledge.omitted.hidden = true;
-  periodHelp.append(knowledge.omitted);
-  root.append(periodHelp);
-
-  knowledge.rulesPanel = knowledgeNode("section", null, "knowledge-rules-panel");
-  knowledge.rulesPanel.hidden = true;
-  root.append(knowledge.rulesPanel);
 
   knowledge.body = knowledgeNode("section", null, "knowledge-workspace");
   knowledge.body.setAttribute("aria-label", t("ontology.clarify.title"));
@@ -131,6 +144,7 @@ async function loadKnowledge() {
     knowledge.organizer.busy = false;
     knowledge.body.replaceChildren();
     knowledge.rulesPanel.hidden = true;
+    knowledge.periodHelpPanel.hidden = true;
     knowledge.coverage.hidden = true;
     knowledge.undoBar.hidden = true;
     knowledgeMessage(error.message || t("ontology.error.unavailable"), true);
@@ -143,13 +157,19 @@ function renderKnowledge() {
 
   var prefs = ws.preferences || [];
   knowledge.rulesBtn.textContent = t("ontology.rulesButton", { count: prefs.length });
+  knowledge.rulesBtn.setAttribute("aria-expanded", knowledge.showRules ? "true" : "false");
+  knowledge.rulesBtn.classList.toggle("knowledge-toggle-active", !!knowledge.showRules);
+
+  knowledge.periodHelpBtn.setAttribute("aria-expanded", knowledge.showPeriodHelp ? "true" : "false");
+  knowledge.periodHelpBtn.classList.toggle("knowledge-toggle-active", !!knowledge.showPeriodHelp);
+  knowledge.periodHelpPanel.hidden = !knowledge.showPeriodHelp;
 
   knowledge.undoBar.replaceChildren();
   if (knowledge.undoToken) {
     knowledge.undoBar.hidden = false;
     knowledge.undoBar.append(
-      knowledgeNode("span", t("ontology.clarify.appliedNotice")),
-      knowledgeButton(t("ontology.clarify.undo"), undoClarification, "btn btn-outline")
+      knowledgeNode("span", knowledge.undoSummary || t("ontology.clarify.appliedNotice"), "knowledge-undo-text"),
+      knowledgeButton(t("ontology.clarify.undo"), undoClarification, "btn btn-outline knowledge-undo-btn")
     );
   } else {
     knowledge.undoBar.hidden = true;
@@ -225,7 +245,36 @@ function clipKnowledgeText(text, max) {
   return s.slice(0, max - 1) + "…";
 }
 
-function renderActivityDetailList(items, totalCount, matchedById) {
+function normalizeKnowledgeText(text) {
+  return String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function extractKnowledgeEvidence(item, titleNorm, descNorm) {
+  var raw = item && Array.isArray(item.evidence) ? item.evidence : [];
+  var seen = {};
+  var items = [];
+  raw.forEach(function (entry) {
+    var text = "";
+    if (typeof entry === "string") {
+      text = entry;
+    } else if (entry && typeof entry === "object") {
+      if (entry.available === false) return;
+      text = entry.text || "";
+    } else {
+      return;
+    }
+    var clean = clipKnowledgeText(text, 160);
+    if (!clean) return;
+    var norm = normalizeKnowledgeText(clean);
+    if (!norm || norm === titleNorm || (descNorm && norm === descNorm) || seen[norm]) return;
+    seen[norm] = true;
+    items.push(clean);
+  });
+  return items;
+}
+
+function renderActivityDetailList(items, totalCount, matchedById, options) {
+  var opts = options || {};
   var wrap = knowledgeNode("div", null, "knowledge-detail-wrap");
   var list = knowledgeNode("ul", null, "knowledge-detail-list");
   (items || []).forEach(function (item) {
@@ -235,7 +284,7 @@ function renderActivityDetailList(items, totalCount, matchedById) {
     var metaParts = [];
     var dateText = formatKnowledgeDate(item.start);
     if (dateText) metaParts.push(dateText);
-    if (item.apps && item.apps.length) metaParts.push(item.apps.slice(0, 3).join(", "));
+    if (item.apps && item.apps.length) metaParts.push(item.apps.slice(0, 4).join(", "));
     var matchedTerm = matchedById && item.id ? matchedById[item.id] : "";
     if (metaParts.length || matchedTerm) {
       var meta = knowledgeNode("div", null, "knowledge-detail-meta");
@@ -248,10 +297,25 @@ function renderActivityDetailList(items, totalCount, matchedById) {
       top.append(meta);
     }
     li.append(top);
-    var desc = clipKnowledgeText(item.description, 140);
-    var titleNorm = clipKnowledgeText(item.title, 300);
-    if (desc && desc !== titleNorm) {
+    var desc = clipKnowledgeText(item.description, 500);
+    var titleNorm = normalizeKnowledgeText(item.title);
+    var descNorm = normalizeKnowledgeText(desc);
+    if (desc && descNorm !== titleNorm) {
       li.append(knowledgeNode("p", desc, "knowledge-detail-desc"));
+    }
+    var evidenceItems = extractKnowledgeEvidence(item, titleNorm, descNorm);
+    if (evidenceItems.length) {
+      var evWrap = knowledgeNode("div", null, "knowledge-detail-evidence");
+      evWrap.append(knowledgeNode("span", t("ontology.preview.evidenceLabel"), "knowledge-detail-evidence-label"));
+      var evList = knowledgeNode("ul", null, "knowledge-detail-evidence-list");
+      evidenceItems.slice(0, 4).forEach(function (evText) {
+        evList.append(knowledgeNode("li", evText, "knowledge-detail-evidence-item"));
+      });
+      evWrap.append(evList);
+      if (evidenceItems.length > 4) {
+        evWrap.append(knowledgeNode("p", t("ontology.preview.moreEvidence", { count: evidenceItems.length - 4 }), "knowledge-detail-evidence-more"));
+      }
+      li.append(evWrap);
     }
     list.append(li);
   });
@@ -259,7 +323,8 @@ function renderActivityDetailList(items, totalCount, matchedById) {
   var shown = (items || []).length;
   var remaining = Math.max(0, (totalCount || shown) - shown);
   if (remaining > 0) {
-    wrap.append(knowledgeNode("p", t("ontology.preview.moreCount", { count: remaining }), "knowledge-detail-more"));
+    var moreKey = opts.moreKey || "ontology.preview.moreCount";
+    wrap.append(knowledgeNode("p", t(moreKey, { count: remaining }), "knowledge-detail-more"));
   }
   return wrap;
 }
@@ -298,13 +363,17 @@ async function confirmInferredBatch() {
   renderKnowledge();
   try {
     var result = await ontologyRequest("/inferred/confirm", "POST", payload);
+    var summary = t("ontology.inferred.confirmedSummary", { count: result.assignedCount || 0 });
     knowledge.inferredBusy = false;
     knowledge.inferredPreview = null;
     knowledge.inferredSelected = null;
     knowledge.inferredExpanded = null;
     knowledge.undoToken = result.undoToken || null;
+    knowledge.undoSummary = knowledge.undoToken ? summary : "";
     await loadKnowledge();
-    knowledgeMessage(t("ontology.inferred.confirmedSummary", { count: result.assignedCount || 0 }));
+    if (!knowledge.undoToken) {
+      knowledgeMessage(summary);
+    }
   } catch (error) {
     knowledge.inferredBusy = false;
     knowledgeMessage(error.message || t("ontology.error.unavailable"), true);
@@ -333,6 +402,7 @@ function closeOrganizer() {
   knowledge.organizer.error = "";
   knowledge.organizer.revisitIndex = -1;
   knowledge.organizer.mode = "clarify";
+  knowledge.organizer.previewExpanded = {};
   renderKnowledge();
 }
 
@@ -344,6 +414,7 @@ async function startClarification() {
   knowledge.organizer.session = null;
   knowledge.organizer.revisitIndex = -1;
   knowledge.organizer.mode = "clarify";
+  knowledge.organizer.previewExpanded = {};
   renderKnowledge();
   try {
     var session = await ontologyRequest("/clarify/start", "POST", {});
@@ -367,6 +438,7 @@ async function startApplyRulesPreview() {
   knowledge.organizer.session = null;
   knowledge.organizer.revisitIndex = -1;
   knowledge.organizer.mode = "rules";
+  knowledge.organizer.previewExpanded = {};
   renderKnowledge();
   try {
     var session = await ontologyRequest("/clarify/apply-rules", "POST", {});
@@ -447,20 +519,23 @@ async function applyClarification() {
     knowledge.organizer.session = null;
     knowledge.organizer.revisitIndex = -1;
     knowledge.organizer.mode = "clarify";
-    knowledge.undoToken = result.undoToken || null;
-    await loadKnowledge();
+    knowledge.organizer.previewExpanded = {};
     var deferred = result.deferredCount || 0;
-    if (deferred > 0) {
-      knowledgeMessage(t("ontology.clarify.appliedSummaryWithDeferred", {
-        assigned: result.assignedCount || 0,
-        dismissed: result.dismissedCount || 0,
-        deferred: deferred
-      }));
-    } else {
-      knowledgeMessage(t("ontology.clarify.appliedSummary", {
-        assigned: result.assignedCount || 0,
-        dismissed: result.dismissedCount || 0
-      }));
+    var summary = deferred > 0
+      ? t("ontology.clarify.appliedSummaryWithDeferred", {
+          assigned: result.assignedCount || 0,
+          dismissed: result.dismissedCount || 0,
+          deferred: deferred
+        })
+      : t("ontology.clarify.appliedSummary", {
+          assigned: result.assignedCount || 0,
+          dismissed: result.dismissedCount || 0
+        });
+    knowledge.undoToken = result.undoToken || null;
+    knowledge.undoSummary = knowledge.undoToken ? summary : "";
+    await loadKnowledge();
+    if (!knowledge.undoToken) {
+      knowledgeMessage(summary);
     }
   } catch (error) {
     if (reqId !== knowledge.organizer.requestId || !knowledge.organizer.active) return;
@@ -475,6 +550,7 @@ async function undoClarification() {
   try {
     await ontologyRequest("/clarify/undo", "POST", { undoToken: knowledge.undoToken });
     knowledge.undoToken = null;
+    knowledge.undoSummary = "";
     await loadKnowledge();
     knowledgeMessage(t("ontology.clarify.undone"));
   } catch (error) {
@@ -494,10 +570,6 @@ function renderOrganizerWorkspace(ws) {
   var deferredCount = ws.deferredCount || 0;
   var highConfCount = ws.highConfidenceInferredCount || 0;
   var prefs = ws.preferences || [];
-
-  if (highConfCount > 0) {
-    knowledge.body.append(renderHighConfidenceSection(highConfCount));
-  }
 
   if (pending > 0) {
     var card = knowledgeNode("div", null, "knowledge-organizer-intro");
@@ -520,19 +592,24 @@ function renderOrganizerWorkspace(ws) {
     row.append(info, actions);
     card.append(row);
 
+    if (highConfCount > 0) {
+      card.append(renderHighConfidenceSection(highConfCount, true));
+    }
+
     var pendingItems = (ws.activities || []).filter(function (a) { return !a.dismissed && !a.deferred && a.status !== "confirmed"; });
     if (pendingItems.length) {
       var details = knowledgeNode("details", null, "knowledge-pending-preview");
-      details.append(knowledgeNode("summary", t("ontology.banner.preview", { count: pendingItems.length })));
-      var ul = knowledgeNode("ul", null, "knowledge-preview-list");
-      pendingItems.slice(0, 12).forEach(function (item) {
-        ul.append(knowledgeNode("li", item.title));
-      });
-      details.append(ul);
+      details.append(
+        knowledgeNode("summary", t("ontology.banner.preview", { count: pendingItems.length })),
+        renderActivityDetailList(pendingItems.slice(0, 12), pendingItems.length, null, { moreKey: "ontology.preview.morePlain" })
+      );
       card.append(details);
     }
     knowledge.body.append(card);
   } else {
+    if (highConfCount > 0) {
+      knowledge.body.append(renderHighConfidenceSection(highConfCount, false));
+    }
     var done = knowledgeNode("div", null, "knowledge-organizer-done");
     done.append(knowledgeNode("span", "✓ " + t("ontology.banner.done")));
     if (dismissedCount > 0) {
@@ -546,14 +623,16 @@ function renderOrganizerWorkspace(ws) {
   }
 }
 
-function renderHighConfidenceSection(count) {
-  var box = knowledgeNode("div", null, "knowledge-inferred-card");
+function renderHighConfidenceSection(count, embedded) {
+  var box = knowledgeNode("div", null, embedded ? "knowledge-inferred-strip" : "knowledge-inferred-card");
   var head = knowledgeNode("div", null, "knowledge-intro-head");
   var info = knowledgeNode("div", null, "knowledge-intro-info");
   info.append(
-    knowledgeNode("span", t("ontology.inferred.badge"), "knowledge-step-badge"),
-    knowledgeNode("h3", t("ontology.inferred.title", { count: count })),
-    knowledgeNode("p", t("ontology.inferred.desc"), "knowledge-muted")
+    knowledgeNode("span", t("ontology.inferred.badge"), "knowledge-offline-badge"),
+    embedded
+      ? knowledgeNode("h4", t("ontology.inferred.subsetTitle", { count: count }))
+      : knowledgeNode("h3", t("ontology.inferred.title", { count: count })),
+    knowledgeNode("p", embedded ? t("ontology.inferred.subsetDesc") : t("ontology.inferred.desc"), "knowledge-muted")
   );
 
   var groups = (knowledge.inferredPreview && knowledge.inferredPreview.groups) || [];
@@ -648,12 +727,10 @@ function renderDeferredSection(ws, count) {
   var deferredItems = (ws.activities || []).filter(function (a) { return a.deferred; });
   if (deferredItems.length) {
     var details = knowledgeNode("details", null, "knowledge-pending-preview");
-    details.append(knowledgeNode("summary", t("ontology.deferred.preview", { count: deferredItems.length })));
-    var ul = knowledgeNode("ul", null, "knowledge-preview-list");
-    deferredItems.slice(0, 12).forEach(function (item) {
-      ul.append(knowledgeNode("li", item.title));
-    });
-    details.append(ul);
+    details.append(
+      knowledgeNode("summary", t("ontology.deferred.preview", { count: deferredItems.length })),
+      renderActivityDetailList(deferredItems.slice(0, 12), deferredItems.length, null, { moreKey: "ontology.preview.morePlain" })
+    );
     box.append(details);
   }
   return box;
@@ -742,10 +819,20 @@ function renderInlineOrganizer() {
     var affectedTotal = q.totalActivityCount || (q.activities ? q.activities.length : 0);
     if (affectedTotal > 0 && q.activities && q.activities.length) {
       var preview = knowledgeNode("details", null, "knowledge-q-preview");
-      preview.append(knowledgeNode("summary", t("ontology.clarify.affected", { count: affectedTotal })));
-      var ul = knowledgeNode("ul", null, "knowledge-preview-list");
-      q.activities.forEach(function (a) { ul.append(knowledgeNode("li", a.title)); });
-      preview.append(ul);
+      var isCurrentUnanswered = !ans && i === activeIndex;
+      var hasSaved = !!(knowledge.organizer.previewExpanded
+        && Object.prototype.hasOwnProperty.call(knowledge.organizer.previewExpanded, q.id));
+      preview.open = hasSaved ? !!knowledge.organizer.previewExpanded[q.id] : (isCurrentUnanswered && affectedTotal <= 3);
+      preview.addEventListener("toggle", (function (qid, detailsEl) {
+        return function () {
+          if (!knowledge.organizer.previewExpanded) knowledge.organizer.previewExpanded = {};
+          knowledge.organizer.previewExpanded[qid] = !!detailsEl.open;
+        };
+      })(q.id, preview));
+      preview.append(
+        knowledgeNode("summary", t("ontology.clarify.affected", { count: affectedTotal })),
+        renderActivityDetailList(q.activities, affectedTotal, null, { moreKey: "ontology.preview.morePlain" })
+      );
       qCard.append(preview);
     }
 

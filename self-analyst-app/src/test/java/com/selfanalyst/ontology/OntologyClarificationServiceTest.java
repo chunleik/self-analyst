@@ -653,4 +653,103 @@ class OntologyClarificationServiceTest {
             assertNotNull(proj);
         }
     }
+
+    @Test void exposesBoundedDescriptionAndAvailableEvidenceInSnippetsAndFollowUpPrompt() {
+        String longDesc = "详细摘要正文 ".repeat(100); // > 500 code points
+        String longEvidence = "VS Code — " + "x".repeat(220);
+        Entity a1 = new Entity("e1", "activity", "企业平台与 AI 编程协作", longDesc, List.of(), "wiki", "entry:e1",
+                t0, t0.plusSeconds(3600),
+                List.of(
+                        new Evidence("wiki:e1/f1", "  VS Code — OntologyClarificationService.java  ", true),
+                        new Evidence("wiki:e1/f2", "vs code — ontologyclarificationservice.java", true),
+                        new Evidence("wiki:e1/f3", "Unavailable secret clue", false),
+                        new Evidence("wiki:e1/f4", "   ", true),
+                        new Evidence("wiki:e1/f5", "Chrome — PR #188 Review", true),
+                        new Evidence("wiki:e1/f6", longEvidence, true),
+                        new Evidence("wiki:e1/f7", "Terminal — mvn test", true),
+                        new Evidence("wiki:e1/f8", "Notion — 需求文档", true),
+                        new Evidence("wiki:e1/f9", "Sixth clue must be trimmed", true)
+                ), Map.of());
+        Entity a2 = new Entity("e2", "activity", "日常杂项沟通", "简短聊天摘要", List.of(), "wiki", "entry:e2",
+                t0.plusSeconds(3600), t0.plusSeconds(7200),
+                List.of(new Evidence("wiki:e2/f1", "WeChat — 闲聊", true),
+                        new Evidence("wiki:e2/f2", "Filtered", false)), Map.of());
+        Entity a3 = new Entity("e3", "activity", "待观察探索", "暂留记录摘要", List.of(), "wiki", "entry:e3",
+                t0.plusSeconds(7200), t0.plusSeconds(10800),
+                List.of(new Evidence("wiki:e3/f1", "Chrome — 新工具调研", true)), Map.of());
+
+        try (var ontology = newOntology(a1, a2, a3)) {
+            Entity proj = ontology.saveEntity(null, "project", "SelfAnalyst", "", List.of());
+            List<String> prompts = new ArrayList<>();
+            AtomicInteger calls = new AtomicInteger();
+
+            var service = new OntologyClarificationService(ontology, new OntologyClarificationService.LlmCompleter() {
+                @Override public boolean available() { return true; }
+                @Override public String complete(String prompt, Duration timeout) {
+                    prompts.add(prompt);
+                    return switch (calls.getAndIncrement()) {
+                        case 0 -> """
+                                {"questions":[{"id":"q1","category":"Work","prompt":"如何归类这些记录？",
+                                "activityIds":["e1","e2","e3"],"options":[
+                                {"key":"ok","title":"确认方案","description":"d","recommended":true},
+                                {"key":"no","title":"跳过","description":"d","recommended":false}]}]}
+                                """;
+                        case 1 -> """
+                                {"intent":"followup","reply":"这条记录主要是 SelfAnalyst 本体预览开发。","answerSummary":""}
+                                """;
+                        default -> """
+                                {"newProjects":[],"assignments":[{"activityId":"e1","projectId":"%s"}],
+                                "dismissedActivityIds":["e2"],"deferredActivityIds":["e3"],
+                                "aliasAdditions":[],"newPreferences":[]}
+                                """.formatted(proj.id());
+                    };
+                }
+            }, Lang.chinese());
+
+            // 5-arg backward-compatible constructor defaults description & evidence cleanly
+            var compat = new OntologyClarificationService.ActivitySnippet("x", "Title", t0, t0.plusSeconds(60), List.of("App"));
+            assertEquals("", compat.description());
+            assertTrue(compat.evidence().isEmpty());
+
+            var started = service.start();
+            var snippet1 = started.questions().getFirst().activities().getFirst();
+            assertEquals("e1", snippet1.id());
+            assertEquals(500, snippet1.description().codePointCount(0, snippet1.description().length()));
+            assertEquals(5, snippet1.evidence().size());
+            assertEquals("VS Code — OntologyClarificationService.java", snippet1.evidence().get(0));
+            assertEquals("Chrome — PR #188 Review", snippet1.evidence().get(1));
+            assertEquals(160, snippet1.evidence().get(2).codePointCount(0, snippet1.evidence().get(2).length()));
+            assertEquals("Terminal — mvn test", snippet1.evidence().get(3));
+            assertEquals("Notion — 需求文档", snippet1.evidence().get(4));
+            assertTrue(snippet1.evidence().stream().noneMatch(e -> e.contains("Unavailable") || e.contains("Sixth")));
+
+            // Follow-up prompt carries date, bounded summary (<=300), and bounded available evidence (<=4, each <=120)
+            var followUp = service.answer(started.sessionId(), "q1", "", "这条记录具体内容是什么？");
+            assertEquals(0, followUp.stepIndex());
+            String followPrompt = prompts.get(1);
+            assertTrue(followPrompt.contains("\"date\":\"2026-12-25\""));
+            assertTrue(followPrompt.contains("\"summary\":\""));
+            assertTrue(followPrompt.contains("VS Code — OntologyClarificationService.java"));
+            assertTrue(followPrompt.contains("Terminal — mvn test"));
+            assertFalse(followPrompt.contains("Unavailable secret clue"));
+            assertFalse(followPrompt.contains("Notion — 需求文档"), "5th clue must be trimmed in follow-up prompt");
+            assertFalse(followPrompt.contains("x".repeat(121)), "follow-up evidence must be clipped to 120 chars");
+
+            // Proposal snippets for projectGroups, dismissedActivities, deferredActivities carry description & available evidence
+            var ready = service.answer(started.sessionId(), "q1", "ok", "");
+            var proposal = ready.proposal();
+            assertNotNull(proposal);
+            var groupSnippet = proposal.projectGroups().getFirst().activities().getFirst();
+            assertEquals(500, groupSnippet.description().codePointCount(0, groupSnippet.description().length()));
+            assertEquals(5, groupSnippet.evidence().size());
+
+            var dismissedSnippet = proposal.dismissedActivities().getFirst();
+            assertEquals("简短聊天摘要", dismissedSnippet.description());
+            assertEquals(List.of("WeChat — 闲聊"), dismissedSnippet.evidence());
+
+            var deferredSnippet = proposal.deferredActivities().getFirst();
+            assertEquals("暂留记录摘要", deferredSnippet.description());
+            assertEquals(List.of("Chrome — 新工具调研"), deferredSnippet.evidence());
+        }
+    }
 }

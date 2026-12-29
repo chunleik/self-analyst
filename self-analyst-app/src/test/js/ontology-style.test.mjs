@@ -26,8 +26,13 @@ test('inline organizer layout, hidden guards, focus outlines, and narrow breakpo
   assert.match(styles, /\.knowledge-organizer\s*\{[^}]*display:\s*flex/);
   assert.doesNotMatch(styles, /\.knowledge-drawer-backdrop\b/);
   assert.doesNotMatch(styles, /\.knowledge-projects\b/);
+  assert.doesNotMatch(styles, /\.knowledge-period-help\b/);
+  assert.match(styles, /\.knowledge-inferred-strip\s*\{/);
+  const undoRule = styles.match(/\.knowledge-undo-bar\s*\{([^}]*)\}/);
+  assert.ok(undoRule, '.knowledge-undo-bar rule must exist');
+  assert.doesNotMatch(undoRule[1], /--green\b|--green-dim\b/, 'undo bar should not clash with green offline badge');
   assert.match(styles, /\.knowledge-page button:focus-visible[^{]*\{[^}]*outline:\s*2px solid var\(--accent\)/);
-  for (const selector of ['.knowledge-undo-bar[hidden]', '.knowledge-warning[hidden]', '.knowledge-rules-panel[hidden]']) {
+  for (const selector of ['.knowledge-undo-bar[hidden]', '.knowledge-warning[hidden]', '.knowledge-rules-panel[hidden]', '.knowledge-help-panel[hidden]']) {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     assert.match(styles, new RegExp(escaped + '[^{]*\\{[^}]*display:\\s*none'));
   }

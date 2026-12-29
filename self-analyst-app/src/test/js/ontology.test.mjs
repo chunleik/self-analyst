@@ -173,18 +173,25 @@ test('inline organizer runs start, free-text, revisit, apply, undo, and exit dir
   optBtn.events.click();
   await flush();
 
-  // Apply proposal -> returns to completed overview and shows undo bar
+  // Apply proposal -> returns to completed overview and shows merged undo bar without duplicate message
   button(h.root, 'ontology.clarify.apply').events.click();
   await flush();
   assert.equal(h.ctx.knowledge.organizer.active, false);
   assert.equal(h.ctx.knowledge.undoToken, 'undo:1');
+  assert.equal(h.ctx.knowledge.undoBar.hidden, false);
+  assert.match(h.ctx.knowledge.undoBar.textContent, /ontology\.clarify\.appliedSummary/);
+  assert.match(h.ctx.knowledge.undoBar.textContent, /ontology\.clarify\.undo/);
+  assert.equal(h.document.getElementById('knowledge-message').textContent, '');
   assert.match(h.root.textContent, /ontology.banner.done/);
   assert.match(h.root.textContent, /ontology.organizer.dismissedSummary/);
 
-  // Undo batch -> restores pending overview
+  // Undo batch -> restores pending overview and hides undo bar
   button(h.root, 'ontology.clarify.undo').events.click();
   await flush();
   assert.equal(h.ctx.knowledge.undoToken, null);
+  assert.equal(h.ctx.knowledge.undoSummary, '');
+  assert.equal(h.ctx.knowledge.undoBar.hidden, true);
+  assert.equal(h.document.getElementById('knowledge-message').textContent, 'ontology.clarify.undone');
   assert.ok(h.calls.some(c => c.url.endsWith('/clarify/undo')));
 
   // Start again and exit via Escape returns cleanly to overview
@@ -403,7 +410,12 @@ test('offline high-confidence inferred preview renders concrete activities, matc
   });
 
   await h.ctx.openKnowledge();
-  assert.match(h.root.textContent, /ontology\.inferred\.title/);
+  const introCard = all(h.root).find(e => e.classes.has('knowledge-organizer-intro'));
+  assert.ok(introCard, 'pending hero card should render');
+  const embeddedStrip = all(introCard).find(e => e.classes.has('knowledge-inferred-strip'));
+  assert.ok(embeddedStrip, 'high-confidence shortcut should be embedded inside pending hero card');
+  assert.match(embeddedStrip.textContent, /ontology\.inferred\.subsetTitle:\{"count":15\}/);
+  assert.match(embeddedStrip.textContent, /ontology\.inferred\.subsetDesc/);
   button(h.root, 'ontology.inferred.previewBtn').events.click();
   await flush();
 
@@ -443,12 +455,18 @@ test('offline high-confidence inferred preview renders concrete activities, matc
   await flush();
   assert.deepEqual(confirmBodies, [{ projectIds: ['p1'] }]);
   assert.equal(h.ctx.knowledge.undoToken, 'undo:hc');
-  assert.match(h.root.textContent, /ontology\.inferred\.confirmedSummary:\{"count":11\}/);
+  assert.equal(h.ctx.knowledge.undoBar.hidden, false);
+  assert.match(h.ctx.knowledge.undoBar.textContent, /ontology\.inferred\.confirmedSummary:\{"count":11\}/);
+  assert.match(h.ctx.knowledge.undoBar.textContent, /ontology\.clarify\.undo/);
+  assert.equal(h.document.getElementById('knowledge-message').textContent, '');
 
   button(h.root, 'ontology.clarify.undo').events.click();
   await flush();
   assert.equal(h.ctx.knowledge.undoToken, null);
-  assert.match(h.root.textContent, /ontology\.inferred\.title/);
+  assert.equal(h.ctx.knowledge.undoSummary, '');
+  assert.equal(h.ctx.knowledge.undoBar.hidden, true);
+  assert.equal(h.document.getElementById('knowledge-message').textContent, 'ontology.clarify.undone');
+  assert.match(h.root.textContent, /ontology\.inferred\.subsetTitle/);
 });
 
 test('proposal card renders expandable sample activities for project groups, dismissed, and deferred entries', async () => {
@@ -558,7 +576,206 @@ test('manual rule batch pre-organization handles hit proposal, zero-hit notice, 
 
   button(h.root, 'ontology.clarify.apply').events.click();
   await flush();
-  assert.match(h.root.textContent, /ontology\.clarify\.appliedSummaryWithDeferred/);
+  assert.equal(h.ctx.knowledge.undoBar.hidden, false);
+  assert.match(h.ctx.knowledge.undoBar.textContent, /ontology\.clarify\.appliedSummaryWithDeferred/);
+  assert.equal(h.document.getElementById('knowledge-message').textContent, '');
+});
+
+test('clarification question preview renders rich summary/clues, auto-expands small batches, collapses large batches, and preserves toggle across follow-ups', async () => {
+  const longDesc = '详细任务说明：' + '开发本体预览细节与线索裁剪功能。'.repeat(12); // > 140 chars, < 500 chars
+  let followUps = [];
+  const qSmall = {
+    id: 'q1', category: 'Work', prompt: '归入哪个项目？', totalActivityCount: 2,
+    activities: [
+      {
+        id: 'a1',
+        title: '企业平台与 AI 编程协作',
+        description: longDesc + ' <b>safe</b>',
+        start: '2026-12-25T02:00:00Z',
+        apps: ['VS Code', 'Chrome', 'Terminal', 'Notion', 'Slack'],
+        evidence: [
+          'VS Code — OntologyClarificationService.java',
+          'vs code — ontologyclarificationservice.java',
+          'Chrome — <img src=x onerror=bad()>',
+          'Terminal — mvn test',
+          'Notion — 需求说明',
+          'Fifth extra clue'
+        ]
+      }
+    ],
+    options: [
+      { key: 'k1', title: 'SelfAnalyst', description: 'Assign', recommended: true },
+      { key: 'k2', title: 'Skip', description: 'Skip', recommended: false }
+    ],
+    followUps: []
+  };
+  const qLarge = {
+    id: 'q2', category: 'Batch', prompt: '大批量记录如何处理？', totalActivityCount: 15,
+    activities: [
+      { id: 'b1', title: '批量记录 1', description: '大批量摘要', start: '2026-12-26T02:00:00Z', apps: ['Chrome'], evidence: ['Chrome — 文档'] }
+    ],
+    options: [
+      { key: 'k1', title: 'SelfAnalyst', description: 'Assign', recommended: true },
+      { key: 'k2', title: 'Skip', description: 'Skip', recommended: false }
+    ],
+    followUps: []
+  };
+  let stepIndex = 0;
+  let answers = [];
+
+  const h = setup(async (url, opts) => {
+    if (url.endsWith('/workspace')) return sampleWorkspace({ pendingCount: 17 });
+    if (url.endsWith('/clarify/start')) {
+      return { sessionId: 's-rich', stepIndex: 0, totalQuestions: 2, pendingCount: 17, questions: [qSmall, qLarge], answers: [], proposal: null };
+    }
+    if (url.endsWith('/clarify/s-rich/answer')) {
+      const body = JSON.parse(opts.body);
+      if (body.freeText && body.freeText.includes('?')) {
+        followUps = [...followUps, { userText: body.freeText, assistantReply: '已补充说明。' }];
+        return {
+          sessionId: 's-rich', stepIndex, totalQuestions: 2, pendingCount: 17,
+          questions: [{ ...qSmall, followUps }, qLarge], answers, proposal: null
+        };
+      }
+      stepIndex = 1;
+      answers = [{ questionId: 'q1', optionKey: body.optionKey, label: 'SelfAnalyst', freeText: '' }];
+      return {
+        sessionId: 's-rich', stepIndex, totalQuestions: 2, pendingCount: 17,
+        questions: [{ ...qSmall, followUps }, qLarge], answers, proposal: null
+      };
+    }
+    return {};
+  });
+
+  await h.ctx.openKnowledge();
+  button(h.root, 'ontology.banner.start').events.click();
+  await flush();
+
+  // Small batch (<=3) defaults open, shows full >140 char description, up to 4 apps, deduplicated 4 clues + moreEvidence, XSS-safe
+  const q1Preview = all(h.root).find(e => e.classes.has('knowledge-q-preview'));
+  assert.ok(q1Preview, 'q1 preview should exist');
+  assert.equal(q1Preview.open, true, 'small batch current unanswered question should default open');
+  assert.match(q1Preview.textContent, /VS Code, Chrome, Terminal, Notion/);
+  assert.doesNotMatch(q1Preview.textContent, /Slack/);
+  assert.match(q1Preview.textContent, /<b>safe<\/b>/);
+  assert.match(q1Preview.textContent, /VS Code — OntologyClarificationService\.java/);
+  assert.match(q1Preview.textContent, /Chrome — <img src=x onerror=bad\(\)>/);
+  assert.match(q1Preview.textContent, /ontology\.preview\.moreEvidence:\{"count":1\}/);
+  assert.match(q1Preview.textContent, /ontology\.preview\.morePlain:\{"count":1\}/);
+  assert.equal(all(h.root).some(n => n.tag === 'img' || n.tag === 'b'), false);
+
+  // Manually collapse q1 preview -> follow-up rerender preserves collapsed state
+  q1Preview.open = false;
+  q1Preview.events.toggle();
+  const form = all(h.root).find(e => e.classes.has('knowledge-chat-form'));
+  const input = all(form).find(e => e.tag === 'input');
+  input.value = '这条记录具体内容是什么?';
+  form.events.submit({ preventDefault() {} });
+  await flush();
+  const q1PreviewAfterFollowUp = all(h.root).find(e => e.classes.has('knowledge-q-preview'));
+  assert.equal(q1PreviewAfterFollowUp.open, false, 'manual collapse must persist across follow-up rerender');
+
+  // Advance to q2 (totalActivityCount=15 > 3) -> defaults collapsed and shows morePlain(14)
+  all(h.root).find(e => e.classes.has('knowledge-option-btn')).events.click();
+  await flush();
+  const previews = all(h.root).filter(e => e.classes.has('knowledge-q-preview'));
+  assert.equal(previews.length, 2);
+  assert.equal(previews[1].open, false, 'large batch (>3) question should default collapsed');
+  assert.match(previews[1].textContent, /ontology\.preview\.morePlain:\{"count":14\}/);
+});
+
+test('pending, deferred, and high-confidence previews render structured details with available clues only and XSS safety', async () => {
+  const manyPending = Array.from({ length: 14 }, (_, i) => ({
+    id: 'p-' + i,
+    title: 'Pending item ' + i,
+    description: i === 0 ? 'Pending detailed summary <script>p()</script>' : '',
+    start: '2026-12-25T02:00:00Z',
+    end: '2026-12-25T03:00:00Z',
+    periodMeaning: 'summary-period-not-task-duration',
+    apps: ['VS Code'],
+    evidence: i === 0
+      ? [
+          { ref: 'wiki:p0/f1', text: 'VS Code — <img src=x>', available: true },
+          { ref: 'wiki:p0/f2', text: 'Hidden unavailable clue', available: false }
+        ]
+      : [],
+    status: 'unclassified', projectId: null, projectName: null, candidateProjectIds: [], dismissed: false, deferred: false
+  }));
+  const deferredItem = {
+    id: 'def-1',
+    title: 'Deferred item',
+    description: 'Deferred detailed summary',
+    start: '2026-12-26T02:00:00Z',
+    end: '2026-12-26T03:00:00Z',
+    periodMeaning: 'summary-period-not-task-duration',
+    apps: ['Chrome'],
+    evidence: [
+      { ref: 'wiki:d1/f1', text: 'Chrome — Deferred clue', available: true },
+      { ref: 'wiki:d1/f2', text: 'Secret unavailable', available: false }
+    ],
+    status: 'deferred', projectId: null, projectName: null, candidateProjectIds: [], dismissed: false, deferred: true
+  };
+
+  const h = setup(async () => sampleWorkspace({
+    pendingCount: 14,
+    deferredCount: 1,
+    activities: [...manyPending, deferredItem]
+  }));
+  await h.ctx.openKnowledge();
+
+  const introCard = all(h.root).find(e => e.classes.has('knowledge-organizer-intro'));
+  const pendingPreview = all(introCard).find(e => e.classes.has('knowledge-pending-preview'));
+  assert.ok(pendingPreview);
+  assert.match(pendingPreview.textContent, /Pending detailed summary <script>p\(\)<\/script>/);
+  assert.match(pendingPreview.textContent, /VS Code — <img src=x>/);
+  assert.doesNotMatch(pendingPreview.textContent, /Hidden unavailable clue/);
+  assert.match(pendingPreview.textContent, /ontology\.preview\.morePlain:\{"count":2\}/);
+
+  const deferredCard = all(h.root).find(e => e.classes.has('knowledge-deferred-card'));
+  assert.ok(deferredCard);
+  assert.match(deferredCard.textContent, /Deferred detailed summary/);
+  assert.match(deferredCard.textContent, /Chrome — Deferred clue/);
+  assert.doesNotMatch(deferredCard.textContent, /Secret unavailable/);
+  assert.equal(all(h.root).some(n => n.tag === 'script' || n.tag === 'img'), false);
+});
+
+test('header period help defaults collapsed, toggles cleanly with omitted count, and standalone high-confidence fallback renders when pending is zero', async () => {
+  const h = setup(async () => sampleWorkspace({
+    pendingCount: 0,
+    highConfidenceInferredCount: 2,
+    coverage: { wiki: 'current', memory: 'current', coarseEntriesOmitted: 3 }
+  }));
+  await h.ctx.openKnowledge();
+
+  // No blocking <details class="knowledge-period-help"> above workspace
+  assert.equal(all(h.root).some(e => e.classes.has('knowledge-period-help')), false);
+
+  // Period help button sits in header controls beside rules button
+  const controls = all(h.root).find(e => e.classes.has('knowledge-controls'));
+  const helpBtn = all(controls).find(e => e.classes.has('knowledge-help-toggle'));
+  const rulesBtn = all(controls).find(e => e.classes.has('knowledge-rules-toggle'));
+  assert.ok(helpBtn && rulesBtn, 'period help and rules buttons should sit together in header controls');
+
+  const helpPanel = all(h.root).find(e => e.classes.has('knowledge-help-panel'));
+  assert.equal(helpPanel.hidden, true);
+  assert.equal(helpBtn.getAttribute('aria-expanded'), 'false');
+
+  // Clicking expands period help with note and coarseOmitted count
+  helpBtn.events.click();
+  assert.equal(helpPanel.hidden, false);
+  assert.equal(helpBtn.getAttribute('aria-expanded'), 'true');
+  assert.match(helpPanel.textContent, /ontology\.periodNote/);
+  assert.match(helpPanel.textContent, /ontology\.coarseOmitted:\{"count":3\}/);
+
+  // Clicking again collapses
+  helpBtn.events.click();
+  assert.equal(helpPanel.hidden, true);
+  assert.equal(helpBtn.getAttribute('aria-expanded'), 'false');
+
+  // Standalone fallback card renders when pendingCount === 0 && highConfidenceInferredCount > 0
+  const standaloneCard = all(h.root).find(e => e.classes.has('knowledge-inferred-card'));
+  assert.ok(standaloneCard, 'standalone high-confidence fallback card should render');
+  assert.match(standaloneCard.textContent, /ontology\.inferred\.title:\{"count":2\}/);
 });
 
 test('all knowledge i18n keys exist in both zh and en catalogs', () => {

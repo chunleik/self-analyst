@@ -6,6 +6,7 @@ deps.txt
 *.class
 .self-analyst/
 .idea/
+.vscode/settings.json
 data/
 logs/
 *.log

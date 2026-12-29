@@ -30,17 +30,10 @@ class WikiRepairWorkerTest {
     }
 
     private void populate(WikiStore store, boolean anotherFailure) {
-        for (int i = 0; i < 24; i++) {
-            Instant start = DAY_START.plusSeconds(i * 3600L);
-            if (i == 6) store.upsert(WikiRepairServiceTest.entry("target"));
-            else {
-                WikiEntry entry = parent("hour-" + i, WikiLevel.HOUR, start, start.plusSeconds(3600), WikiStatus.SKIPPED);
-                store.upsert(entry);
-                if (anotherFailure && i == 7) store.markFailed(entry.id(), "WIKI_EVIDENCE_UNSUPPORTED_CLAIM", LATER);
-            }
-        }
-        store.upsert(parent("half", WikiLevel.HALF_DAY, DAY_START, NOON, WikiStatus.PENDING));
-        store.upsert(parent("other-half", WikiLevel.HALF_DAY, NOON, DAY_END, WikiStatus.SKIPPED));
+        store.upsert(WikiRepairServiceTest.entry("target"));
+        WikiEntry otherHalf = parent("other-half", WikiLevel.HALF_DAY, NOON, DAY_END, WikiStatus.SKIPPED);
+        store.upsert(otherHalf);
+        if (anotherFailure) store.markFailed(otherHalf.id(), "WIKI_EVIDENCE_UNSUPPORTED_CLAIM", LATER);
         store.upsert(parent("day", WikiLevel.DAY, DAY_START, DAY_END, WikiStatus.PENDING));
     }
 
@@ -67,10 +60,8 @@ class WikiRepairWorkerTest {
             try {
                 worker.start(); worker.processOneRound();
                 assertTrue(store.pendingRepairFollowups(10).isEmpty());
-                assertEquals(WikiStatus.SUMMARIZED, store.versionedEntry("half").entry().status());
-                worker.processOneRound();
                 assertEquals(WikiStatus.SUMMARIZED, store.versionedEntry("day").entry().status());
-                assertEquals(2, calls.get());
+                assertEquals(1, calls.get());
                 assertEquals(100, store.versionedEntry("day").entry().metrics().activeSeconds());
             } finally { worker.shutdown(); }
         }
@@ -82,7 +73,6 @@ class WikiRepairWorkerTest {
             var worker = worker(store, new WikiSummarizer(prompt -> { calls.incrementAndGet(); return "{}"; }));
             try {
                 worker.start(); worker.processOneRound(); worker.processOneRound();
-                assertEquals(WikiStatus.PENDING, store.versionedEntry("half").entry().status());
                 assertEquals(WikiStatus.PENDING, store.versionedEntry("day").entry().status()); assertEquals(0, calls.get());
                 assertEquals(WikiStatus.SUMMARIZED, store.versionedEntry("target").entry().status());
             } finally { worker.shutdown(); }
@@ -93,7 +83,7 @@ class WikiRepairWorkerTest {
         try (WikiStore store = new WikiStore(directory.resolve("wiki.db"));
              WikiGenerationStore ledger = new WikiGenerationStore(directory.resolve("generation.db"))) {
             populate(store, false); repair(store); AtomicInteger calls = new AtomicInteger();
-            var period = new WikiPeriod(WikiLevel.HALF_DAY, DAY_START, NOON, "UTC");
+            var period = new WikiPeriod(WikiLevel.DAY, DAY_START, DAY_END, "UTC");
             var limits = new WikiGenerationStore.BudgetLimits(1, 1_000_000);
             var reserved = ledger.reserve(WikiGenerationStore.periodKey(period), "a".repeat(64), "b".repeat(64), 1, limits);
             ledger.settle(reserved.callId(), 5L, 5L);
@@ -103,25 +93,23 @@ class WikiRepairWorkerTest {
             }, new WikiSummaryPipeline.Limits(24000, 32000, 6), ledger, limits);
             var worker = worker(store, pipeline);
             try {
-                worker.start(); worker.processOneRound(); worker.processOneRound();
-                assertEquals("period_budget", WikiGenerationProgress.state(store.versionedEntry("half").entry()));
+                worker.start(); worker.processOneRound();
+                assertEquals("period_budget", WikiGenerationProgress.state(store.versionedEntry("day").entry()));
                 assertEquals(WikiStatus.PENDING, store.versionedEntry("day").entry().status());
                 assertEquals(0, calls.get()); assertEquals(1, ledger.snapshot(WikiGenerationStore.periodKey(period)).calls());
                 var builder = new WikiFactBuilder(null, 24000);
                 var repairs = new WikiRepairService(store, entry -> WikiRepairService.buildRepairFacts(store, builder, entry),
                         WikiPrivacyPolicy::none, () -> "test");
-                var opened = repairs.open("half-session", "half");
-                assertEquals(WikiLevel.HALF_DAY, opened.target().level());
-                var edited = repairs.edit("half-session", opened.draft().id(), 0,
+                var opened = repairs.open("day-session", "day");
+                assertEquals(WikiLevel.DAY, opened.target().level());
+                var edited = repairs.edit("day-session", opened.draft().id(), 0,
                         WikiRepairServiceTest.candidate("查看数据库同步设计。", "inferred", List.of(opened.evidence().getFirst().id())));
-                var valid = repairs.validate("half-session", edited.draft().id(), edited.draft().draftRevision());
+                var valid = repairs.validate("day-session", edited.draft().id(), edited.draft().draftRevision());
                 assertEquals("valid", valid.draft().state(), valid.draft().issues().toString());
-                repairs.commit("half-session", valid.draft().id(), valid.draft().draftRevision(), "half-budget-repair");
+                repairs.commit("day-session", valid.draft().id(), valid.draft().draftRevision(), "day-budget-repair");
                 assertEquals(1, ledger.snapshot(WikiGenerationStore.periodKey(period)).calls());
                 assertEquals(0, calls.get());
-                worker.processOneRound();
                 assertEquals(WikiStatus.SUMMARIZED, store.versionedEntry("day").entry().status());
-                assertEquals(1, calls.get());
             } finally { worker.shutdown(); }
         }
     }

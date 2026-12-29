@@ -84,6 +84,7 @@ public class SelfAnalystAgent implements AutoCloseable {
     private final LlmRuntimeManager<AgentRuntime> runtimes;
     private final ChatGptSessionService chatGptSessions;
     private final com.selfanalyst.chatgpt.ChatGptInferenceGate chatGptGate = new com.selfanalyst.chatgpt.ChatGptInferenceGate();
+    private final com.selfanalyst.llm.cli.CliExecutableResolver cliResolver = new com.selfanalyst.llm.cli.CliExecutableResolver();
     private final AtomicBoolean closed = new AtomicBoolean();
     private record AgentRuntime(ReActAgent agent, Model plain, Model chat,
                                 TransactionalAgentStateCompactor compactor, OwnedModelTransport transport) implements AutoCloseable {
@@ -94,16 +95,24 @@ public class SelfAnalystAgent implements AutoCloseable {
             if (plain instanceof ChatGptResponsesModel responses) responses.close();
             if (chat instanceof com.selfanalyst.chatgpt.ChatGptInferenceGate.GuardedModel guarded) guarded.close();
             if (plain instanceof com.selfanalyst.chatgpt.ChatGptInferenceGate.GuardedModel guarded) guarded.close();
+            if (chat instanceof com.selfanalyst.llm.cli.CliChatModel cli) cli.close();
+            if (plain instanceof com.selfanalyst.llm.cli.CliChatModel cli) cli.close();
         }
     }
     /** The SDK default follows redirects, which would change an approved mail-data recipient. */
     private static final class OwnedModelTransport implements AutoCloseable {
-        private final java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
-                .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
-                .connectTimeout(Duration.ofSeconds(30)).build();
-        private final io.agentscope.core.model.transport.JdkHttpTransport transport =
-                new io.agentscope.core.model.transport.JdkHttpTransport(client,
-                        io.agentscope.core.model.transport.HttpTransportConfig.defaults());
+        private final java.net.http.HttpClient client;
+        private final io.agentscope.core.model.transport.JdkHttpTransport transport;
+
+        private OwnedModelTransport(String proxySetting) {
+            this.client = java.net.http.HttpClient.newBuilder()
+                    .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
+                    .proxy(com.selfanalyst.config.ModelProxy.selector(proxySetting))
+                    .connectTimeout(Duration.ofSeconds(30)).build();
+            this.transport = new io.agentscope.core.model.transport.JdkHttpTransport(client,
+                    io.agentscope.core.model.transport.HttpTransportConfig.defaults());
+        }
+
         @Override public void close() { transport.close(); client.shutdownNow(); }
     }
     private final MemoryStore memory;
@@ -213,7 +222,8 @@ public class SelfAnalystAgent implements AutoCloseable {
                              UsageMeter usageMeter,
                              java.util.function.Supplier<com.selfanalyst.wiki.WikiPrivacyPolicy> privacy) throws IOException {
         this.startupConfig = config;
-        this.chatGptSessions = new ChatGptSessionService(config.memoryDir().resolve("chatgpt-auth"));
+        com.selfanalyst.llm.cli.CliProcessRunner.cleanupStaleSandboxes(config.memoryDir().resolve("cli-sandbox"));
+        this.chatGptSessions = new ChatGptSessionService(config.memoryDir().resolve("chatgpt-auth"), this::currentProxySetting);
         this.configuration = userConfigStore == null ? null : userConfigStore.application(config);
         this.usageMeter = usageMeter;
         this.lang = config.effectiveLanguage();
@@ -254,7 +264,7 @@ public class SelfAnalystAgent implements AutoCloseable {
     }
 
     private AgentRuntime buildRuntime(LlmSettings settings) {
-        OwnedModelTransport ownedTransport = settings.usesChatGpt() ? null : new OwnedModelTransport();
+        OwnedModelTransport ownedTransport = (settings.usesChatGpt() || settings.usesCli()) ? null : new OwnedModelTransport(settings.proxy());
         try {
         Config config = startupConfig;
         Model builtPlainModel;
@@ -266,9 +276,19 @@ public class SelfAnalystAgent implements AutoCloseable {
                 // Capture the account in the leased runtime; refresh never changes this identity.
                 java.util.function.Supplier<String> token = () -> chatGptSessions.accessToken(settings.chatgptAccount());
                 String selectedModel = settings.chatgptModel().isBlank() ? "UNCONFIGURED" : settings.chatgptModel();
-                chatModel = chatGptGate.guard(settings.chatgptAccount(), chatGptModel(selectedModel, token, false));
+                chatModel = chatGptGate.guard(settings.chatgptAccount(), chatGptModel(selectedModel, token, false, settings.proxy()));
                 // Plain/summary callers pass their own (often longer) timeout; do not cut them at 45s.
-                builtPlainModel = chatGptGate.guard(settings.chatgptAccount(), chatGptModel(selectedModel, token, true));
+                builtPlainModel = chatGptGate.guard(settings.chatgptAccount(), chatGptModel(selectedModel, token, true, settings.proxy()));
+            } else if (settings.usesCli()) {
+                var backend = com.selfanalyst.llm.cli.CliBackend.parse(settings.cliBackend());
+                Path sandboxRoot = config.memoryDir().resolve("cli-sandbox");
+                var runner = new com.selfanalyst.llm.cli.CliProcessRunner(sandboxRoot);
+                chatModel = new com.selfanalyst.llm.cli.CliChatModel(
+                        backend, settings.cliCommand(), settings.cliModel(), settings.proxy(),
+                        com.selfanalyst.llm.cli.CliChatModel.CHAT_TIMEOUT, cliResolver, runner);
+                builtPlainModel = new com.selfanalyst.llm.cli.CliChatModel(
+                        backend, settings.cliCommand(), settings.cliModel(), settings.proxy(),
+                        com.selfanalyst.llm.cli.CliChatModel.PLAIN_TIMEOUT, cliResolver, runner);
             } else {
             GenerateOptions.Builder chatOpts = GenerateOptions.builder()
                     .temperature(settings.temperature());
@@ -277,6 +297,7 @@ public class SelfAnalystAgent implements AutoCloseable {
                     .apiKey((settings.available() ? settings.apiKey() : "UNCONFIGURED"))
                     .modelName(settings.model())
                     .baseUrl(llmBaseUrl)
+                    .endpointPath("/chat/completions")
                     .generateOptions(chatOpts.build())
                     .build();
 
@@ -292,6 +313,7 @@ public class SelfAnalystAgent implements AutoCloseable {
                     .apiKey((settings.available() ? settings.apiKey() : "UNCONFIGURED"))
                     .modelName(settings.model())
                     .baseUrl(llmBaseUrl)
+                    .endpointPath("/chat/completions")
                     .stream(false)
                     .generateOptions(plainOpts.build())
                     .build();
@@ -312,7 +334,9 @@ public class SelfAnalystAgent implements AutoCloseable {
                     .defaultSessionId(LEGACY_SESSION_ID)
                     .maxIters(config.agentMaxIters())
                     .modelExecutionConfig(ExecutionConfig.builder()
-                            .timeout(Duration.ofSeconds(45))
+                            .timeout(settings.usesCli()
+                                    ? com.selfanalyst.llm.cli.CliChatModel.CHAT_TIMEOUT
+                                    : Duration.ofSeconds(45))
                             .maxAttempts(1)
                             .build())
                     .build();
@@ -351,8 +375,16 @@ public class SelfAnalystAgent implements AutoCloseable {
     }
 
     static ChatGptResponsesModel chatGptModel(String model, java.util.function.Supplier<String> token, boolean plain) {
+        return chatGptModel(model, token, plain, com.selfanalyst.config.ModelProxy.DEFAULT);
+    }
+
+    static ChatGptResponsesModel chatGptModel(String model, java.util.function.Supplier<String> token, boolean plain, String proxySetting) {
         return new ChatGptResponsesModel(model, token,
-                plain ? ChatGptResponsesModel.PLAIN_TIMEOUT : ChatGptResponsesModel.CHAT_TIMEOUT);
+                plain ? ChatGptResponsesModel.PLAIN_TIMEOUT : ChatGptResponsesModel.CHAT_TIMEOUT, proxySetting);
+    }
+
+    private String currentProxySetting() {
+        return runtimes != null ? runtimes.settings().proxy() : startupConfig.llmProxy();
     }
 
     private void selectRuntime(LlmRuntimeManager<AgentRuntime>.Lease lease) {
@@ -363,8 +395,19 @@ public class SelfAnalystAgent implements AutoCloseable {
     }
 
     private boolean connectionAvailable(LlmSettings settings) {
-        try { return settings.available() && (!settings.usesChatGpt() || (chatGptSessions.isConnected(settings.chatgptAccount()) && chatGptGate.available(settings.chatgptAccount()))); }
-        catch (RuntimeException unavailable) { return false; }
+        try {
+            if (!settings.available()) return false;
+            if (settings.usesChatGpt()) {
+                return chatGptSessions.isConnected(settings.chatgptAccount()) && chatGptGate.available(settings.chatgptAccount());
+            }
+            if (settings.usesCli()) {
+                cliResolver.resolve(com.selfanalyst.llm.cli.CliBackend.parse(settings.cliBackend()), settings.cliCommand());
+                return true;
+            }
+            return true;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
     public ChatGptSessionService chatGptSessions() { return chatGptSessions; }
     public com.selfanalyst.chatgpt.ChatGptInferenceGate chatGptGate() { return chatGptGate; }
@@ -1242,7 +1285,9 @@ public class SelfAnalystAgent implements AutoCloseable {
                     .defaultSessionId(ephemeralSessionId)
                     .maxIters(startupConfig.agentMaxIters())
                     .modelExecutionConfig(ExecutionConfig.builder()
-                            .timeout(Duration.ofSeconds(45))
+                            .timeout(settings.usesCli()
+                                    ? com.selfanalyst.llm.cli.CliChatModel.CHAT_TIMEOUT
+                                    : Duration.ofSeconds(45))
                             .maxAttempts(1)
                             .build())
                     .build();
@@ -1506,20 +1551,28 @@ public class SelfAnalystAgent implements AutoCloseable {
         @Override public void close() { lease.close(); }
     }
 
-    /** Stable across process restarts and credential rotation; contains no plaintext configuration. */
+    /** Stable across process restarts and credential rotation; contains no plaintext configuration or local paths. */
     static String plainCacheIdentity(LlmSettings settings, String language, String systemPrompt) {
         try {
-            java.net.URI uri = java.net.URI.create(settings.requestBaseUrl()).normalize();
-            String scheme = uri.getScheme().toLowerCase(java.util.Locale.ROOT);
-            String host = uri.getHost().toLowerCase(java.util.Locale.ROOT);
-            int port = uri.getPort();
-            if ((scheme.equals("https") && port == 443) || (scheme.equals("http") && port == 80)) port = -1;
-            String path = uri.getPath() == null ? "" : uri.getPath().replaceAll("/+$", "");
-            String endpoint = new java.net.URI(scheme, null, host, port, path, uri.getQuery(), null).toASCIIString();
-            String source = settings.provider() + ":" + (settings.usesChatGpt() ? settings.chatgptAccount() : "")
-                    + ":" + endpoint.length() + ":" + endpoint + settings.requestModel().length() + ":" + settings.requestModel()
-                    + ":plain-v1:0.2:" + language.length() + ":" + language
-                    + ":" + systemPrompt.length() + ":" + systemPrompt;
+            String source;
+            if (settings.usesCli()) {
+                String modelKey = settings.cliModel().isBlank() ? "<default>" : settings.cliModel();
+                source = "cli:" + settings.cliBackend() + ":" + modelKey.length() + ":" + modelKey
+                        + ":plain-v1:" + language.length() + ":" + language
+                        + ":" + systemPrompt.length() + ":" + systemPrompt;
+            } else {
+                java.net.URI uri = java.net.URI.create(settings.requestBaseUrl()).normalize();
+                String scheme = uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+                String host = uri.getHost().toLowerCase(java.util.Locale.ROOT);
+                int port = uri.getPort();
+                if ((scheme.equals("https") && port == 443) || (scheme.equals("http") && port == 80)) port = -1;
+                String path = uri.getPath() == null ? "" : uri.getPath().replaceAll("/+$", "");
+                String endpoint = new java.net.URI(scheme, null, host, port, path, uri.getQuery(), null).toASCIIString();
+                source = settings.provider() + ":" + (settings.usesChatGpt() ? settings.chatgptAccount() : "")
+                        + ":" + endpoint.length() + ":" + endpoint + settings.requestModel().length() + ":" + settings.requestModel()
+                        + ":plain-v1:0.2:" + language.length() + ":" + language
+                        + ":" + systemPrompt.length() + ":" + systemPrompt;
+            }
             byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
                     .digest(source.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return "plain-sha256-" + java.util.HexFormat.of().formatHex(digest);
@@ -1623,6 +1676,16 @@ public class SelfAnalystAgent implements AutoCloseable {
                 };
                 if (kind != null) return plainCallFailure(kind, "WIKI_CHATGPT_" + chatgpt.code().name(), usage);
             }
+            if (current instanceof com.selfanalyst.llm.cli.CliException cli) {
+                FailureKind kind = switch (cli.code()) {
+                    case CLI_NOT_FOUND, CLI_INVALID_COMMAND, CLI_AUTH_REQUIRED, CLI_MODEL_NOT_FOUND, CLI_RATE_LIMIT ->
+                            FailureKind.CONFIGURATION;
+                    case CLI_TIMEOUT -> FailureKind.TIMEOUT;
+                    case CLI_CANCELLED -> FailureKind.INTERRUPTED;
+                    default -> FailureKind.TRANSPORT;
+                };
+                return plainCallFailure(kind, "WIKI_CLI_" + cli.code().name(), usage);
+            }
             // SDK messages can include response bodies. Only typed status codes may influence
             // classification, including when ModelException or Reactor wraps the provider error.
             Integer status = current instanceof ModelHttpException http ? http.getStatusCode()
@@ -1639,6 +1702,17 @@ public class SelfAnalystAgent implements AutoCloseable {
 
     static RuntimeException safeModelFailure(Throwable failure) {
         if (failure instanceof ChatCancelledException cancelled) return cancelled;
+        Throwable current = failure;
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (int depth = 0; depth < 16 && current != null && seen.add(current); depth++) {
+            if (current instanceof com.selfanalyst.llm.cli.CliException cli) {
+                if (cli.code() == com.selfanalyst.llm.cli.CliException.Code.IMAGE_UNSUPPORTED) {
+                    return new RuntimeException("CHAT_IMAGE_UNSUPPORTED");
+                }
+                return new RuntimeException("CLI 模型调用失败 (" + cli.wireCode() + ")");
+            }
+            current = current.getCause();
+        }
         String message = failure == null ? "" : String.valueOf(failure.getMessage());
         if (failure instanceof ChatImageModel.ImageUnavailableException) return (RuntimeException) failure;
         String lower = message.toLowerCase(java.util.Locale.ROOT);

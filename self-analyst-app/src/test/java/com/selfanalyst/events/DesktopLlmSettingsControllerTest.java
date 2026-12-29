@@ -29,8 +29,10 @@ class DesktopLlmSettingsControllerTest {
             for (String path : List.of("/desktop/llm-settings", "/desktop/llm-settings/presets", "/desktop/llm-settings/test", "/desktop/llm-settings/discover-models",
                     "/desktop/llm-settings/chatgpt/status", "/desktop/llm-settings/chatgpt/login",
                     "/desktop/llm-settings/chatgpt/cancel", "/desktop/llm-settings/chatgpt/logout",
-                    "/desktop/llm-settings/chatgpt/models", "/desktop/llm-settings/chatgpt/test")) {
+                    "/desktop/llm-settings/chatgpt/models", "/desktop/llm-settings/chatgpt/test",
+                    "/desktop/llm-settings/cli/status", "/desktop/llm-settings/cli/models", "/desktop/llm-settings/cli/test")) {
                 boolean probe = path.endsWith("/test") || path.endsWith("/discover-models")
+                        || path.contains("/cli/")
                         || (path.contains("/chatgpt/") && !path.endsWith("/status"));
                 var request = HttpRequest.newBuilder(URI.create(base + path))
                         .method(probe ? "POST" : "GET", probe ? HttpRequest.BodyPublishers.ofString("{}") : HttpRequest.BodyPublishers.noBody());
@@ -55,8 +57,28 @@ class DesktopLlmSettingsControllerTest {
             assertEquals("new", body.path("settings").path("fields").path("model").path("effectiveValue").asText());
             assertTrue(store.readRaw().startsWith("# keep"));
             assertEquals("private-test-key", store.loadUser().getProperty("llm.api-key"));
-            assertEquals(200, send(client, base, "/presets", "GET", null).statusCode());
+            var presets = send(client, base, "/presets", "GET", null);
+            assertEquals(200, presets.statusCode());
+            assertTrue(presets.body().contains("https://generativelanguage.googleapis.com/v1beta/openai"));
+            var proxySaved = send(client, base, "", "PUT", "{\"updates\":{\"proxy\":\"http://127.0.0.1:7897\"}}");
+            assertEquals(200, proxySaved.statusCode(), proxySaved.body());
+            assertEquals("http://127.0.0.1:7897", new ObjectMapper().readTree(proxySaved.body())
+                    .path("settings").path("fields").path("proxy").path("effectiveValue").asText());
+            assertEquals(400, send(client, base, "", "PUT", "{\"updates\":{\"proxy\":\"socks5://127.0.0.1:7897\"}}").statusCode());
             assertEquals(400, send(client, base, "", "PUT", "{\"protocol\":\"anthropic\"}").statusCode());
+            var cliStatus = send(client, base, "/cli/status", "POST", "{\"cliBackend\":\"codex\",\"cliCommand\":\"\"}");
+            assertEquals(200, cliStatus.statusCode(), cliStatus.body());
+            assertTrue(new ObjectMapper().readTree(cliStatus.body()).path("backends").isArray());
+            var cliModels = send(client, base, "/cli/models", "POST", "{\"cliBackend\":\"codex\",\"cliCommand\":\"\"}");
+            assertEquals(200, cliModels.statusCode(), cliModels.body());
+            assertEquals("unsupported_discovery", new ObjectMapper().readTree(cliModels.body()).path("code").asText());
+            assertEquals(400, send(client, base, "/cli/test", "POST", "{\"cliBackend\":\"unknown\"}").statusCode());
+            var cliSaved = send(client, base, "", "PUT", "{\"updates\":{\"provider\":\"cli\",\"cliBackend\":\"antigravity\",\"cliModel\":\"\"}}");
+            assertEquals(200, cliSaved.statusCode(), cliSaved.body());
+            assertEquals("cli", new ObjectMapper().readTree(cliSaved.body()).path("settings").path("protocol").asText());
+            assertEquals("private-test-key", store.loadUser().getProperty("llm.api-key"));
+            // Restore api-key for remaining API-key probe assertions below
+            assertEquals(200, send(client, base, "", "PUT", "{\"updates\":{\"provider\":\"api-key\"}}").statusCode());
             String before = store.readRaw();
             response = send(client, base, "/test", "POST", "{\"baseUrl\":\"http://127.0.0.1:9\",\"model\":\"x\"}");
             assertEquals(400, response.statusCode()); assertFalse(response.body().contains("private-test-key"));

@@ -18,23 +18,25 @@ test('every knowledge class set by the script has a style rule', () => {
   const ids = new Set(['knowledge-root', 'knowledge-message']);
   const classes = new Set([...script.matchAll(/"((?:btn [\w -]*)?knowledge-[\w -]+)"/g)]
     .flatMap(m => m[1].split(' ')).filter(name => name.startsWith('knowledge-') && !ids.has(name)));
-  assert.ok(classes.size > 15);
+  assert.ok(classes.size >= 15);
   for (const name of classes) assert.ok(styles.includes('.' + name), `.${name} has no style rule`);
 });
 
-test('clarification drawer, hidden guards, focus outlines, and narrow breakpoint rules exist', () => {
-  assert.match(styles, /\.knowledge-drawer-backdrop\s*\{[^}]*position:\s*fixed/);
+test('inline organizer layout, hidden guards, focus outlines, and narrow breakpoint rules exist', () => {
+  assert.match(styles, /\.knowledge-organizer\s*\{[^}]*display:\s*flex/);
+  assert.doesNotMatch(styles, /\.knowledge-drawer-backdrop\b/);
+  assert.doesNotMatch(styles, /\.knowledge-projects\b/);
+  assert.doesNotMatch(styles, /\.knowledge-period-help\b/);
+  assert.match(styles, /\.knowledge-inferred-strip\s*\{/);
+  const undoRule = styles.match(/\.knowledge-undo-bar\s*\{([^}]*)\}/);
+  assert.ok(undoRule, '.knowledge-undo-bar rule must exist');
+  assert.doesNotMatch(undoRule[1], /--green\b|--green-dim\b/, 'undo bar should not clash with green offline badge');
   assert.match(styles, /\.knowledge-page button:focus-visible[^{]*\{[^}]*outline:\s*2px solid var\(--accent\)/);
-  for (const selector of ['.knowledge-undo-bar[hidden]', '.knowledge-warning[hidden]', '.knowledge-rules-panel[hidden]', '.knowledge-drawer-backdrop[hidden]']) {
+  for (const selector of ['.knowledge-undo-bar[hidden]', '.knowledge-warning[hidden]', '.knowledge-rules-panel[hidden]', '.knowledge-help-panel[hidden]']) {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     assert.match(styles, new RegExp(escaped + '[^{]*\\{[^}]*display:\\s*none'));
   }
   const narrow = styles.slice(styles.indexOf('@media (max-width: 650px)'));
-  assert.match(narrow, /\.knowledge-workspace\s*\{\s*flex-direction:\s*column/);
-});
-
-test('all activity statuses have distinguishable theme styles', () => {
-  for (const status of ['confirmed', 'inferred', 'candidate', 'unclassified', 'dismissed']) {
-    assert.ok(styles.includes(`.knowledge-status-badge[data-status=${status}]`), status);
-  }
+  assert.match(narrow, /\.knowledge-page\s*\{/);
+  assert.match(narrow, /\.knowledge-organizer\s*\{/);
 });

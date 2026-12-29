@@ -34,6 +34,8 @@ public final class DesktopOntologyController {
             body.put("activities", ws.activities());
             body.put("pendingCount", ws.pendingCount());
             body.put("dismissedCount", ws.dismissedCount());
+            body.put("deferredCount", ws.deferredCount());
+            body.put("highConfidenceInferredCount", ws.highConfidenceInferredCount());
             body.put("preferences", ws.preferences());
             body.put("coverage", ws.coverage());
             body.put("periodMeaning", ws.periodMeaning());
@@ -51,7 +53,23 @@ public final class DesktopOntologyController {
             service.setActivityDismissed(ctx.pathParam("id"), dismissed);
             return Map.of("ok", true);
         }));
+        app.post(base + "/activities/{id}/defer", ctx -> respond(ctx, () -> {
+            JsonNode body = body(ctx);
+            boolean deferred = boolField(body, "deferred", true);
+            service.setActivityDeferred(ctx.pathParam("id"), deferred);
+            return Map.of("ok", true);
+        }));
+        app.post(base + "/deferred/restore", ctx -> respond(ctx, () -> {
+            int restored = service.restoreAllDeferred();
+            return Map.of("ok", true, "restoredCount", restored);
+        }));
+        app.get(base + "/inferred/preview", ctx -> respond(ctx, () -> service.previewHighConfidenceInferred()));
+        app.post(base + "/inferred/confirm", ctx -> respond(ctx, () -> {
+            List<String> projectIds = stringList(ctx.body().isBlank() ? null : body(ctx), "projectIds");
+            return service.confirmHighConfidenceInferred(projectIds);
+        }));
         app.post(base + "/clarify/start", ctx -> respond(ctx, () -> requireClarification().start()));
+        app.post(base + "/clarify/apply-rules", ctx -> respond(ctx, () -> requireClarification().applyPreferences()));
         app.post(base + "/clarify/{sessionId}/answer", ctx -> respond(ctx, () -> {
             JsonNode body = body(ctx);
             return requireClarification().answer(
@@ -123,5 +141,19 @@ public final class DesktopOntologyController {
         if (value == null || value.isNull()) return fallback;
         if (!value.isBoolean()) throw new IllegalArgumentException("Expected boolean");
         return value.asBoolean();
+    }
+
+    private static List<String> stringList(JsonNode node, String name) {
+        if (node == null) return List.of();
+        JsonNode value = node.get(name);
+        if (value == null || value.isNull()) return List.of();
+        if (!value.isArray()) throw new IllegalArgumentException("Expected array");
+        List<String> out = new ArrayList<>();
+        for (JsonNode item : value) {
+            if (!item.isTextual()) throw new IllegalArgumentException("Expected text element");
+            String text = item.asText().strip();
+            if (!text.isEmpty() && out.size() < 200) out.add(text);
+        }
+        return List.copyOf(out);
     }
 }

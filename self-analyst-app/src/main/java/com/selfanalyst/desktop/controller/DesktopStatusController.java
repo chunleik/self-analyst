@@ -2,6 +2,7 @@ package com.selfanalyst.desktop.controller;
 
 import com.selfanalyst.config.Config;
 import com.selfanalyst.config.LlmSettings;
+import com.selfanalyst.config.ModelProxy;
 import com.selfanalyst.content.ContentWatcher;
 import com.selfanalyst.events.watcher.Watcher;
 import com.selfanalyst.events.watcher.WatcherManager;
@@ -33,10 +34,20 @@ public class DesktopStatusController implements AutoCloseable {
     private volatile Supplier<LlmSettings> llmSettings;
     private volatile LlmSettings checkedSettings;
     private volatile java.util.function.Predicate<String> chatGptAvailability = ignored -> false;
+    private final com.selfanalyst.llm.cli.CliExecutableResolver cliResolver = new com.selfanalyst.llm.cli.CliExecutableResolver();
     public void setChatGptAvailability(java.util.function.Predicate<String> availability) { chatGptAvailability = availability; }
     private boolean configured(LlmSettings settings) {
-        try { return settings.available() && (!settings.usesChatGpt() || chatGptAvailability.test(settings.chatgptAccount())); }
-        catch (RuntimeException unavailable) { return false; }
+        try {
+            if (!settings.available()) return false;
+            if (settings.usesChatGpt()) return chatGptAvailability.test(settings.chatgptAccount());
+            if (settings.usesCli()) {
+                cliResolver.resolve(com.selfanalyst.llm.cli.CliBackend.parse(settings.cliBackend()), settings.cliCommand());
+                return true;
+            }
+            return true;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
     private final AtomicBoolean checkRunning = new AtomicBoolean();
 
@@ -98,7 +109,7 @@ public class DesktopStatusController implements AutoCloseable {
         if (!checkRunning.compareAndSet(false, true)) return;
         try {
             LlmSettings settings = modelSettings();
-            boolean available = configured(settings) && (settings.usesChatGpt() || doCheckLlmAvailability(settings));
+            boolean available = configured(settings) && (settings.usesChatGpt() || settings.usesCli() || doCheckLlmAvailability(settings));
             if (settings.equals(modelSettings())) {
                 llmAvailableCache.set(available);
                 checkedSettings = settings;
@@ -154,7 +165,7 @@ public class DesktopStatusController implements AutoCloseable {
         // LLM section
         LlmSettings settings = modelSettings();
         boolean checked = settings.equals(checkedSettings);
-        status.put("llm", buildLlmStatus(settings.usesChatGpt() ? configured(settings) : checked && llmAvailableCache.get()));
+        status.put("llm", buildLlmStatus((settings.usesChatGpt() || settings.usesCli()) ? configured(settings) : checked && llmAvailableCache.get()));
         if (!checked && !checkRunning.get() && !llmChecker.isShutdown())
             llmChecker.execute(this::refreshLlmAvailability);
 
@@ -244,12 +255,13 @@ public class DesktopStatusController implements AutoCloseable {
     }
 
     private boolean doCheckLlmAvailability(LlmSettings settings) {
-        try {
+        try (HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .proxy(ModelProxy.selector(settings.proxy()))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build()) {
             String baseUrl = settings.baseUrl();
             String url = baseUrl.endsWith("/") ? baseUrl + "models" : baseUrl + "/models";
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(10))
-                    .build();
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .timeout(Duration.ofSeconds(10))

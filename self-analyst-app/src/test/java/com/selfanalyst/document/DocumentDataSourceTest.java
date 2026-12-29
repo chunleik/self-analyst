@@ -84,4 +84,18 @@ class DocumentDataSourceTest {
             }
         }
     }
+
+    @Test void wikiSourceRejectsRetiredLevelsAndAcceptsActiveLevels() {
+        var config = ConfigResolver.resolve(new Properties(), Map.of()).config();
+        var sources = new DocumentDataSources(config, null, null, null);
+        Instant start = Instant.parse("2026-09-01T00:00:00Z"), end = start.plusSeconds(3600);
+        for (String retired : List.of("HOUR", "BIWEEK")) {
+            String json = "{\"source\":\"wiki\",\"start\":\"" + start + "\",\"end\":\"" + end + "\",\"level\":\"" + retired + "\"}";
+            assertThrows(IllegalArgumentException.class, () -> sources.parse(json), retired);
+        }
+        for (String active : List.of("HALF_DAY", "DAY")) {
+            String json = "{\"source\":\"wiki\",\"start\":\"" + start + "\",\"end\":\"" + end + "\",\"level\":\"" + active + "\"}";
+            assertEquals(active, sources.parse(json).level());
+        }
+    }
 }

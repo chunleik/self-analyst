@@ -241,7 +241,7 @@ public class SummaryService implements SummaryFactSource {
         var ranges = queryRanges(start, end, includeTitles);
         var statistics = statistics(ranges, start, end);
         WikiTitleSampler.Selection titleFacts = includeTitles
-                ? WikiTitleSampler.sample(new WikiPeriod(WikiLevel.HOUR, start, end, ZONE.getId()),
+                ? WikiTitleSampler.sample(new WikiPeriod(WikiLevel.HALF_DAY, start, end, ZONE.getId()),
                         statistics.activeEvents(), ranges.get(windowBucket).events(),
                         ranges.get(contentBucket).events(), TITLE_FACT_BUDGET_CHARS, privacy)
                 : emptyTitleFacts();

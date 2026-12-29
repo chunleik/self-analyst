@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.selfanalyst.chatgpt.ChatGptModelCatalog;
 import com.selfanalyst.chatgpt.ChatGptResponsesModel;
 import com.selfanalyst.chatgpt.ChatGptSessionService;
+import com.selfanalyst.config.ModelProxy;
 import com.selfanalyst.llm.settings.LlmSettingsService;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
@@ -26,8 +27,15 @@ public final class DesktopChatGptController {
             "chatgpt_discovery_failed", "chatgpt_service_closed", "chatgpt_response_too_large");
     private final ChatGptSessionService sessions;
     private final com.selfanalyst.chatgpt.ChatGptInferenceGate gate;
+    private final java.util.function.Supplier<String> proxySupplier;
     public DesktopChatGptController(ChatGptSessionService sessions, com.selfanalyst.chatgpt.ChatGptInferenceGate gate) {
-        this.sessions = sessions; this.gate = gate;
+        this(sessions, gate, () -> ModelProxy.DEFAULT);
+    }
+    public DesktopChatGptController(ChatGptSessionService sessions, com.selfanalyst.chatgpt.ChatGptInferenceGate gate,
+                                    java.util.function.Supplier<String> proxySupplier) {
+        this.sessions = sessions;
+        this.gate = gate;
+        this.proxySupplier = proxySupplier == null ? () -> ModelProxy.DEFAULT : proxySupplier;
     }
 
     public void status(Context ctx) { respond(ctx, this::statusPayload); }
@@ -60,23 +68,29 @@ public final class DesktopChatGptController {
     }
     public void models(Context ctx) {
         respond(ctx, () -> {
-            var request = body(ctx, Set.of("accountId"));
+            var request = body(ctx, Set.of("accountId", "proxy"));
             String account = required(request, "accountId");
+            String proxy = resolveProxy(request);
             if (!sessions.isConnected(account)) return Map.of("ok", false, "code", "authentication", "models", List.of());
-            return new ChatGptModelCatalog().fetch(() -> sessions.accessToken(account));
+            return new ChatGptModelCatalog(ModelProxy.selector(proxy)).fetch(() -> sessions.accessToken(account));
         });
     }
     public void test(Context ctx) {
         respond(ctx, () -> {
-            var request = body(ctx, Set.of("accountId", "model"));
-            return testConnection(required(request, "accountId"), required(request, "model"));
+            var request = body(ctx, Set.of("accountId", "model", "proxy"));
+            return testConnection(required(request, "accountId"), required(request, "model"), resolveProxy(request));
         });
     }
 
     Map<String, Object> testConnection(String account, String model) {
+        return testConnection(account, model, effectiveProxy());
+    }
+
+    Map<String, Object> testConnection(String account, String model, String proxy) {
         long start = System.nanoTime();
         if (!sessions.isConnected(account)) return result(start, "authentication");
-        try (var adapter = new ChatGptResponsesModel(model, () -> sessions.accessToken(account))) {
+        try (var adapter = new ChatGptResponsesModel(model, () -> sessions.accessToken(account),
+                ChatGptResponsesModel.CHAT_TIMEOUT, proxy)) {
             var pending = adapter.stream(List.of(Msg.builder().role(MsgRole.USER).textContent("Reply OK.").build()), List.of(), null)
                     .collectList().toFuture();
             try {
@@ -117,6 +131,16 @@ public final class DesktopChatGptController {
             return value;
         } catch (Exception invalid) { throw new IllegalArgumentException("invalid_request"); }
     }
+    private String resolveProxy(Map<String, Object> request) {
+        if (request.containsKey("proxy") && request.get("proxy") != null) {
+            return LlmSettingsService.proxy(request.get("proxy"));
+        }
+        return effectiveProxy();
+    }
+    private String effectiveProxy() {
+        String value = proxySupplier.get();
+        return value == null || value.isBlank() ? ModelProxy.DEFAULT : ModelProxy.normalize(value);
+    }
     private static String optional(Map<String, Object> request, String name) {
         if (!request.containsKey(name) || request.get(name) == null) return null;
         return required(request, name);
@@ -130,7 +154,10 @@ public final class DesktopChatGptController {
     private void respond(Context ctx, Action action) {
         ctx.header("Cache-Control", "no-store");
         try { ctx.json(action.run()); }
-        catch (IllegalArgumentException invalid) { ctx.status(400).json(Map.of("ok", false, "code", "invalid_request")); }
+        catch (IllegalArgumentException invalid) {
+            String code = "proxy".equals(invalid.getMessage()) ? "proxy" : "invalid_request";
+            ctx.status(400).json(Map.of("ok", false, "code", code));
+        }
         catch (Exception unavailable) {
             // Even a local filesystem/network exception can contain credential material. Never echo it.
             String code = AUTH_ERRORS.contains(String.valueOf(unavailable.getMessage()))

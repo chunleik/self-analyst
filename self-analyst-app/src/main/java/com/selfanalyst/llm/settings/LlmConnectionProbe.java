@@ -2,6 +2,7 @@ package com.selfanalyst.llm.settings;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.selfanalyst.config.LlmSettings;
+import com.selfanalyst.config.ModelProxy;
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.http.*;
@@ -24,6 +25,7 @@ public final class LlmConnectionProbe {
         long start = System.nanoTime();
         if (!connection.available()) return result(start, "not_configured");
         try (var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
+                .proxy(ModelProxy.selector(connection.proxy()))
                 .followRedirects(HttpClient.Redirect.NEVER).build()) {
             var request = HttpRequest.newBuilder(URI.create(connection.baseUrl() + (discovery ? "/models" : "/chat/completions")))
                     .timeout(timeout).header("Authorization", "Bearer " + connection.apiKey());

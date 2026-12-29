@@ -23,10 +23,11 @@ public class WikiWorker {
 
     private static final Logger log = LoggerFactory.getLogger(WikiWorker.class);
     private static final WikiLevel[] PROCESS_ORDER = {
-            WikiLevel.HOUR, WikiLevel.HALF_DAY, WikiLevel.DAY,
-            WikiLevel.WEEK, WikiLevel.BIWEEK, WikiLevel.MONTH
+            WikiLevel.HALF_DAY, WikiLevel.DAY,
+            WikiLevel.WEEK, WikiLevel.MONTH
     };
     private static final Duration BACKFILL_LOOKBACK = Duration.ofDays(7);
+    private static final Duration LIVE_LOOKBACK = Duration.ofHours(16);
 
     private final WikiStore store;
     private final WikiFactBuilder factBuilder;
@@ -91,9 +92,9 @@ public class WikiWorker {
             enqueueCursor = startedAt.minus(BACKFILL_LOOKBACK);
             // Discovery runs on the background executor, never on the startup thread.
         } else {
-            // Reconcile one recent hour on the first round so an opt-out from historical
-            // backfill still produces live Wiki entries immediately.
-            enqueueCursor = startedAt.minus(Duration.ofHours(1));
+            // Reconcile 16 hours on the first round so an opt-out from historical
+            // backfill still covers the most recently completed HALF_DAY (8h or 16h).
+            enqueueCursor = startedAt.minus(LIVE_LOOKBACK);
         }
 
         executor.scheduleWithFixedDelay(
@@ -185,7 +186,7 @@ public class WikiWorker {
     private void reconcileNewPeriods() {
         Instant now = nowSupplier.get();
         Instant from = enqueueCursor != null
-                ? enqueueCursor : now.minus(Duration.ofHours(1));
+                ? enqueueCursor : now.minus(LIVE_LOOKBACK);
         try {
             enqueueMissingPeriods(from, now);
             enqueueCursor = now;
@@ -429,7 +430,7 @@ public class WikiWorker {
     }
 
     private static boolean needsRawEvents(WikiLevel level) {
-        return level == WikiLevel.HOUR;
+        return level == WikiLevel.HALF_DAY;
     }
 
     private static List<String> sourceEntries(WikiFactBuilder.WikiFacts facts) {
@@ -440,12 +441,10 @@ public class WikiWorker {
 
     private static WikiLevel childLevel(WikiLevel parent) {
         return switch (parent) {
-            case HALF_DAY -> WikiLevel.HOUR;
             case DAY -> WikiLevel.HALF_DAY;
             case WEEK -> WikiLevel.DAY;
-            case BIWEEK -> WikiLevel.WEEK;
             case MONTH -> WikiLevel.DAY;
-            case HOUR -> null;
+            case HALF_DAY, HOUR, BIWEEK -> null;
         };
     }
 

@@ -135,6 +135,19 @@ public class WikiSemanticIndex implements AutoCloseable {
         }
     }
 
+    /** Idempotently deletes all indexed documents belonging to the given summary levels. */
+    public void deleteByLevels(java.util.Collection<String> levels) throws IOException {
+        if (levels == null || levels.isEmpty()) return;
+        try (IndexWriter writer = new IndexWriter(dir, new IndexWriterConfig(analyzer))) {
+            for (String level : levels) {
+                if (level != null && !level.isBlank()) {
+                    writer.deleteDocuments(new Term(FIELD_LEVEL, level));
+                }
+            }
+            writer.commit();
+        }
+    }
+
     public void rebuild(Iterable<Document> documents) throws IOException {
         try (IndexWriter writer = new IndexWriter(dir,
                 new IndexWriterConfig(analyzer).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {

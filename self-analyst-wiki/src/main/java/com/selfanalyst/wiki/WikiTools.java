@@ -47,13 +47,13 @@ public class WikiTools {
             查询 LLM Wiki 多级时间摘要。可指定时间段和粒度级别。
             用于回答用户关于过去时间段做了什么、任务分布、趋势变化、复盘对比等问题。
             start/end 为 ISO-8601 格式时间字符串（如 2026-06-08T00:00:00）。
-            level 可选，为空时自动选择合适粒度：≤6h→HOUR, ≤2d→HALF_DAY/DAY, ≤14d→DAY, ≤60d→WEEK, >60d→MONTH""")
+            level 可选，为空时自动选择合适粒度：≤2d→HALF_DAY, ≤14d→DAY, ≤60d→WEEK, >60d→MONTH""")
     public String queryWiki(
             @ToolParam(name = "start", description = "起始时间 ISO-8601 字符串")
             String start,
             @ToolParam(name = "end", description = "结束时间 ISO-8601 字符串")
             String end,
-            @ToolParam(name = "level", description = "摘要粒度: HOUR/HALF_DAY/DAY/WEEK/BIWEEK/MONTH，可选")
+            @ToolParam(name = "level", description = "摘要粒度: HALF_DAY/DAY/WEEK/MONTH，可选")
             String level) {
 
         try {
@@ -61,7 +61,7 @@ public class WikiTools {
             Instant endInstant = parseInstant(end);
 
             WikiLevel wikiLevel = level != null && !level.isBlank()
-                    ? WikiLevel.valueOf(level.toUpperCase())
+                    ? WikiLevel.parseActive(level)
                     : autoSelectLevel(startInstant, endInstant);
 
             List<Map<String, Object>> entries = new ArrayList<>();
@@ -106,7 +106,7 @@ public class WikiTools {
             return "{\"error\": \"Failed to serialize result\"}";
         } catch (IllegalArgumentException e) {
             return "{\"error\": \"Invalid level: " + level
-                    + ". Valid values: HOUR, HALF_DAY, DAY, WEEK, BIWEEK, MONTH\"}";
+                    + ". Valid values: HALF_DAY, DAY, WEEK, MONTH\"}";
         } catch (Exception e) {
             log.warn("Wiki query failed: {}", e.getMessage());
             return "{\"error\": \"" + e.getMessage() + "\"}";
@@ -125,7 +125,7 @@ public class WikiTools {
             Instant endInstant = parseInstant(end);
 
             Map<String, Map<String, Long>> stats = new LinkedHashMap<>();
-            for (WikiLevel level : WikiLevel.values()) {
+            for (WikiLevel level : WikiLevel.activeLevels()) {
                 List<WikiEntry> results = store.query(startInstant, endInstant, level);
                 long summarized = results.stream().filter(e -> e.status() == WikiStatus.SUMMARIZED).count();
                 long pendingCount = results.stream().filter(e -> e.status() == WikiStatus.PENDING).count();
@@ -159,7 +159,7 @@ public class WikiTools {
             String start,
             @ToolParam(name = "end", description = "结束时间 ISO-8601 字符串，可选")
             String end,
-            @ToolParam(name = "level", description = "摘要粒度过滤，可选")
+            @ToolParam(name = "level", description = "摘要粒度过滤: HALF_DAY/DAY/WEEK/MONTH，可选")
             String level,
             @ToolParam(name = "topK", description = "返回结果数量，可选，默认8")
             int topK) {
@@ -180,7 +180,7 @@ public class WikiTools {
             Instant endInstant = end != null && !end.isBlank()
                     ? parseInstant(end) : null;
             WikiLevel wikiLevel = level != null && !level.isBlank()
-                    ? WikiLevel.valueOf(level.toUpperCase()) : null;
+                    ? WikiLevel.parseActive(level) : null;
 
             List<WikiSemanticIndex.SearchHit> hits = semanticIndex.search(
                     queryVector, k, startInstant, endInstant, wikiLevel);
@@ -213,6 +213,10 @@ public class WikiTools {
             output.put("fallbackSuggestion", null);
 
             return MAPPER.writeValueAsString(output);
+        } catch (IllegalArgumentException e) {
+            return "{\"error\": \"Invalid level: " + level
+                    + ". Valid values: HALF_DAY, DAY, WEEK, MONTH\","
+                    + " \"fallbackSuggestion\": \"Use queryWiki with a valid level (HALF_DAY, DAY, WEEK, MONTH)\"}";
         } catch (Exception e) {
             log.warn("Semantic search failed: {}", e.getMessage());
             return """
@@ -236,7 +240,6 @@ public class WikiTools {
 
     private WikiLevel autoSelectLevel(Instant start, Instant end) {
         long seconds = Duration.between(start, end).getSeconds();
-        if (seconds <= 6 * 3600) return WikiLevel.HOUR;
         if (seconds <= 2 * 24 * 3600) return WikiLevel.HALF_DAY;
         if (seconds <= 14 * 24 * 3600) return WikiLevel.DAY;
         if (seconds <= 60 * 24 * 3600) return WikiLevel.WEEK;

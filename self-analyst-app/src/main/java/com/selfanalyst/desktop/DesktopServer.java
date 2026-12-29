@@ -40,6 +40,7 @@ public class DesktopServer {
     private final DesktopPrivacyController privacyCtrl;
     private final DesktopLlmSettingsController llmSettings;
     private final DesktopChatGptController chatGpt;
+    private final DesktopCliLlmController cliLlm;
     private final com.selfanalyst.chatgpt.ChatGptSessionService chatGptSessions;
     private final com.selfanalyst.i18n.Lang language;
     private final DesktopTaskController taskCtrl;
@@ -293,13 +294,14 @@ public class DesktopServer {
         this.agentCtrl = new DesktopAgentController(summaryService, adviceService, agent, taskStore,
                 config, chatSessionStore, new SummarySnapshotStore(memoryDir), wikiStore);
         this.agentCtrl.setSummaryRepairChatService(repairChat);
+        var configuration = userConfigStore.application(config);
         this.chatGptSessions = agent != null ? agent.chatGptSessions()
-                : new com.selfanalyst.chatgpt.ChatGptSessionService(config.memoryDir().resolve("chatgpt-auth"));
+                : new com.selfanalyst.chatgpt.ChatGptSessionService(config.memoryDir().resolve("chatgpt-auth"), configuration::currentProxy);
         var chatGptGate = agent != null ? agent.chatGptGate() : new com.selfanalyst.chatgpt.ChatGptInferenceGate();
-        this.chatGpt = new DesktopChatGptController(chatGptSessions, chatGptGate);
+        this.chatGpt = new DesktopChatGptController(chatGptSessions, chatGptGate, configuration::currentProxy);
+        this.cliLlm = new DesktopCliLlmController(configuration, memoryDir);
         this.configCtrl = new DesktopConfigController(config, userConfigStore);
         this.configCtrl.setChatGptSessions(chatGptSessions);
-        var configuration = userConfigStore.application(config);
         var knowledgeUiEnabled = new java.util.concurrent.atomic.AtomicBoolean(config.desktopKnowledgeEnabled());
         configuration.attachDesktopUi(next -> knowledgeUiEnabled.set(next.desktopKnowledgeEnabled()));
         this.privacyCtrl = new DesktopPrivacyController(configuration, eventStore);
@@ -426,6 +428,9 @@ public class DesktopServer {
         app.post("/desktop/llm-settings/chatgpt/logout", chatGpt::logout);
         app.post("/desktop/llm-settings/chatgpt/models", chatGpt::models);
         app.post("/desktop/llm-settings/chatgpt/test", chatGpt::test);
+        app.post("/desktop/llm-settings/cli/status", cliLlm::status);
+        app.post("/desktop/llm-settings/cli/models", cliLlm::models);
+        app.post("/desktop/llm-settings/cli/test", cliLlm::test);
         app.put("/desktop/config", configCtrl::putConfig);
         app.get("/desktop/config/raw", configCtrl::getRawConfig);
         app.get("/desktop/config/runtime-storage", configCtrl::getRuntimeStorage);

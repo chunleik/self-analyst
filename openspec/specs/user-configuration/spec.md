@@ -217,21 +217,29 @@ raw GET SHALL 在 text/path/exists 基础上返回 SupportedKeys 顺序的 suppo
 
 ### Requirement: SPEC-TOML-API-002 结构化端点与 ConfigTools
 结构化配置端点和 ConfigTools SHALL 继续使用点分键、后端白名单、统一生效策略、应用结果及同一 config.toml。
-LLM 与 Embedding 连接测试端点 SHALL 保持可用。结构化写入 MAY 重排并重生成 TOML，但 MUST 产生与
+LLM 与 Embedding 连接测试端点 SHALL 保持可用并遵循待测配置中的 `llm.proxy`。结构化写入 MAY 重排并重生成 TOML，但 MUST 产生与
 输入 flat map 等价的可解析结果。
-结构化配置 SHALL 使用 `events` 事件服务分组及 `collection.title.enabled/pollMs` 标题采集字段；LLM 结构化配置增加 provider、chatgpt-account 和 chatgpt-model 三个非敏感选择字段，其余配置分组、字段与端点路径保持原有契约。旧 `aw` 分组中的本次移除配置以及 `collection.content`、`collection.content.pollMs` MUST 按 SPEC-TOML-RENAME-002 拒绝，不能静默跳过后报告成功。Agent 配置工具 SHALL 使用新点分键，并保持原有可写项范围，仅将对应旧可写键替换为新键。
+结构化配置 SHALL 使用 `events` 事件服务分组及 `collection.title.enabled/pollMs` 标题采集字段；LLM 结构化配置包含 `provider`、`chatgpt-account`、`chatgpt-model`、`cli-backend`、`cli-command`、`cli-model` 与 `proxy` 非敏感字段，其余配置分组、字段与端点路径保持原有契约。旧 `aw` 分组中的本次移除配置以及 `collection.content`、`collection.content.pollMs` MUST 按 SPEC-TOML-RENAME-002 拒绝，不能静默跳过后报告成功。Agent 配置工具 SHALL 使用新点分键，并保持原有可写项范围，MUST NOT 将 `llm.proxy`、`llm.provider`、`llm.cli-backend`、`llm.cli-command` 或 `llm.cli-model` 加入 Agent 可写白名单。
 
 #### Scenario: Agent 修改配置
 - **WHEN** ConfigTools 设置允许键
 - **THEN** 值经统一校验写入 config.toml，并返回新工作生效、需重启或不可用等准确结果
+
+#### Scenario: Agent 尝试修改代理配置
+- **WHEN** Agent 配置工具尝试设置 `llm.proxy`
+- **THEN** 工具拒绝该键，不写入配置、不报告成功
+
+#### Scenario: Agent 尝试修改 CLI 执行配置
+- **WHEN** Agent 配置工具尝试设置 `llm.provider`、`llm.cli-backend`、`llm.cli-command` 或 `llm.cli-model`
+- **THEN** 工具拒绝该键，不写入配置、不报告成功
 
 #### Scenario: Agent 在当前轮修改模型
 - **WHEN** Agent 配置工具在正在执行的聊天轮次中保存新模型
 - **THEN** 保存及时返回，当前轮继续完成，下一轮采用新模型，不等待当前轮结束而产生自锁
 
 #### Scenario: 三种保存入口拒绝非法模型参数
-- **WHEN** raw、结构化或 Agent 工具提交类型错误、非有限或超出 0..2 的温度或不可用作 HTTP(S) 基础地址的值
-- **THEN** 系统按相同规则拒绝，保留原文件和当前运行配置；API Key 模式的缺失或空密钥按未配置状态处理，ChatGPT 模式按所选账户、模型和授权状态判断可用性
+- **WHEN** raw、结构化或 Agent 工具提交类型错误、非有限或超出 0..2 的温度、非法 `llm.proxy`、不受支持的 `llm.provider`/`llm.cli-backend`、非法 `llm.cli-command` 或不可用作 HTTP(S) 基础地址的值
+- **THEN** 系统按相同规则拒绝，保留原文件和当前运行配置；API Key 模式的缺失或空密钥按未配置状态处理，ChatGPT 模式按所选账户、模型和授权状态判断可用性，CLI 模式按可执行目标解析结果判断可用性
 
 #### Scenario: 结构化新采集配置
 - **WHEN** 当前事件服务以默认标题配置运行，客户端提交 `{"collection":{"title":{"enabled":false,"pollMs":800}}}`
@@ -294,15 +302,19 @@ classpath application.properties SHALL 继续作为打包默认值；事件配�
 - **THEN** 系统拒绝该配置变更，原配置和全部原始分区保持不变
 
 ### Requirement: SPEC-CFG-LIVE-001 LLM 应用范围与组件差异
-应用内保存 SHALL 支持 llm.api-key、llm.base-url、llm.model、llm.temperature、llm.provider、llm.chatgpt-account、llm.chatgpt-model
-对新工作生效。温度变更 SHALL 影响支持该参数的 API Key 聊天模型，plain/summary 与压缩 SHALL 保持既有低温策略；ChatGPT 仅发送其支持的参数，不修改另一认证方式的温度。
+应用内保存 SHALL 支持 `llm.api-key`、`llm.base-url`、`llm.model`、`llm.temperature`、`llm.provider`、`llm.chatgpt-account`、`llm.chatgpt-model`、`llm.cli-backend`、`llm.cli-command`、`llm.cli-model`、`llm.proxy`
+对新工作生效。温度变更 SHALL 影响支持该参数的 API Key 聊天模型，plain/summary 与压缩 SHALL 保持既有低温策略；ChatGPT 与 CLI 模式仅发送其支持的参数，不修改另一认证方式的温度。`llm.proxy` 变更 SHALL 在保存后无需重启即对新的 API Key 模型工作、ChatGPT 授权/推理请求、CLI 子进程代理环境、LLM 状态检查及已启用 Embedding 客户端的新请求生效，MUST NOT 列为需重启，也不得自动启用原本禁用的 Embedding 功能。
 系统 SHALL 按解析后的组件配置比较差异；只有注释或来源变化而有效模型参数相同时 MUST NOT 重建模型。
 非热更新组件的重启提示 SHALL 对比其实际运行配置与最新已保存配置，恢复原值后 SHALL 清除该待重启提示。
 配置生效策略 SHALL 由后端集中声明，桌面接口和 Agent 工具 MUST 使用同一声明。
 
 #### Scenario: 同时保存模型与端口
-- **WHEN** 一次保存同时修改 LLM 模型与服务端口
-- **THEN** 新 LLM 工作采用新模型，端口保持当前监听值并列为需重启，不因重建模型提前应用端口或其它启动期配置
+- **WHEN** 一次保存同时修改 LLM 模型或 CLI 设置与服务端口
+- **THEN** 新 LLM 工作采用新配置，端口保持当前监听值并列为需重启，不因重建模型提前应用端口或其它启动期配置
+
+#### Scenario: 修改代理设置热生效
+- **WHEN** 用户在模型设置或高级配置中修改 `llm.proxy` 并保存
+- **THEN** 保存结果不报告 `llm.proxy` 需重启，新的模型对话、摘要、ChatGPT 授权与推理、CLI 子进程调用以及已启用 Embedding 请求均采用新代理配置，且不会自动启用已禁用的 Embedding
 
 #### Scenario: 仅修改注释
 - **WHEN** 用户只修改 TOML 注释或空行后保存
@@ -321,8 +333,41 @@ classpath application.properties SHALL 继续作为打包默认值；事件配�
 - **THEN** 本期不保证运行时自动切换；后续启动或应用内保存 SHALL 重新解析当前文件
 
 #### Scenario: provider 缺省与认证方式切换
-- **WHEN** 旧配置缺少 provider，或用户显式切换至 ChatGPT
-- **THEN** 旧配置继续使用 API Key；显式切换后新工作使用独立 ChatGPT 账户与模型，原有 API Key 连接字段保留
+- **WHEN** 旧配置缺少 provider，或用户显式切换至 ChatGPT 或 CLI 模式
+- **THEN** 旧配置继续使用 API Key；显式切换后新工作使用独立 ChatGPT 或 CLI 配置，原有 API Key 连接字段保留
+
+### Requirement: SPEC-CFG-PROXY-001 模型网络代理配置与解析规则
+系统 SHALL 支持点分配置键 `llm.proxy`（默认 `system`，环境变量兜底 `LLM_PROXY`），用于控制全部模型相关远端 HTTP 请求（API Key 对话/摘要/探测/状态检查、ChatGPT 授权/目录/Responses 推理、以及 Embedding 客户端与连接测试）的代理路由策略。`llm.proxy` 的有效值 MUST 为：
+- `system`（不区分大小写，归一化为小写）：自动跟随网络代理环境与系统代理；
+- `direct`（不区分大小写，归一化为小写）：强制直连，忽略环境变量与系统代理；
+- 显式 HTTP 代理地址 `http://<host>:<port>`（端口位于 `1..65535`，去除末尾 `/` 后归一化），MUST NOT 包含用户凭据、非根路径、查询参数或片段，MUST NOT 接受 `https://`、`socks5://` 等不受支持的代理协议。
+
+在 `system` 模式下，针对每个非回环 `http`/`https` 请求目标，系统 SHALL 按以下顺序解析 HTTP 代理：
+1. 若目标主机命中 `NO_PROXY`/`no_proxy` 绕过规则，则直连；否则优先使用进程环境变量 `HTTPS_PROXY`/`https_proxy`（针对 `https`）或 `HTTP_PROXY`/`http_proxy`（针对 `http`）；
+2. 若未由上述环境变量决定代理，则在 Windows 平台读取当前用户系统代理设置（启用状态、HTTP/HTTPS 代理服务器及绕过列表，含 `<local>` 与通配规则）；
+3. 若仍未命中，则在存在对应 JVM 代理属性时沿用该 HTTP 代理设置，否则直连。
+
+任何模式下，发往本机回环目标（`localhost`、`127.0.0.1`、`::1` 及其他回环地址）的请求 MUST 始终直连，不受代理配置或环境变量影响。`llm.proxy` 的作用范围 MUST 仅限于模型相关远端 HTTP 客户端；本地事件查询、外部 MCP 固定 IP 连接与开发者观测传输 MUST 保持既有直连策略，不得被 `llm.proxy` 路由到代理。非法 `llm.proxy` 值在启动解析与所有配置保存入口（raw、结构化、模型设置）中均 MUST 被拒绝并保持既有文件与运行配置不变。
+
+#### Scenario: 默认跟随系统或环境变量代理
+- **WHEN** 用户未配置 `llm.proxy` 与 `LLM_PROXY`，但进程环境设置了 `HTTPS_PROXY=http://127.0.0.1:7897` 或 Windows 当前用户系统代理已启用并指向 `127.0.0.1:7897`
+- **THEN** 有效 `llm.proxy` 为 `system`（来源 `default`），发往远端 HTTPS 模型服务的请求经由 `127.0.0.1:7897` 代理发送，发往 `http://localhost:5700` 等回环地址的请求保持直连
+
+#### Scenario: 显式设置强制直连
+- **WHEN** 系统或环境中存在代理设置，但用户在 `config.toml` 或模型设置中保存 `llm.proxy = "direct"`
+- **THEN** 后续模型相关远端请求忽略环境变量与系统代理并直接连接目标服务
+
+#### Scenario: 显式指定手动 HTTP 代理
+- **WHEN** 用户配置 `llm.proxy = "http://127.0.0.1:7897/"`
+- **THEN** 系统归一化保存为 `http://127.0.0.1:7897`，后续模型相关远端请求经由该代理发送，本机回环请求仍直连
+
+#### Scenario: 拒绝非法代理值
+- **WHEN** 用户通过 raw 编辑器、结构化接口、模型设置或 `LLM_PROXY` 提交 `socks5://127.0.0.1:7897`、`http://user:pass@127.0.0.1:7897`、`http://127.0.0.1` 或任意非合法字符串
+- **THEN** 系统拒绝该配置并报告可读错误，不写入磁盘且不改变当前运行配置
+
+#### Scenario: 代理不影响本地事件与受保护直连通道
+- **WHEN** 用户保存 `llm.proxy = "http://127.0.0.1:7897"`
+- **THEN** 本地事件查询、外部 MCP 固定 IP 连接与开发者观测传输均不经由该代理
 
 ### Requirement: SPEC-CFG-LIVE-002 有效配置和应用结果可见性
 系统 SHALL 提供受既有桌面认证保护的 GET /desktop/config/effective，区分最新已保存配置及来源、
@@ -541,6 +586,22 @@ MUST 保持原磁盘文件和当前可用运行版本，并释放候选资源。
 #### Scenario: 使用 ChatGPT 并启用 Embedding
 - **WHEN** 当前对话连接选择 ChatGPT 且用户原先启用了 Embedding
 - **THEN** Embedding 继续依照自身 API Key 解析和运行策略执行，绝不使用 ChatGPT OAuth 凭据
+
+### Requirement: SPEC-CFG-CLI-001 CLI 模式配置键与凭据/Embedding 隔离
+系统 SHALL 支持以下非敏感 CLI 模式点分配置键并纳入双语配置模板、受支持键白名单及 LLM 热更新组：
+- `llm.cli-backend`（STRING，默认 `codex`，环境变量兜底 `LLM_CLI_BACKEND`）：允许值固定为 `codex`、`antigravity`、`claude`；
+- `llm.cli-command`（STRING，默认空字符串，环境变量兜底 `LLM_CLI_COMMAND`）：留空时自动探测；非空时 MUST 为合法的本机常规绝对路径且排除通用 shell 与 UNC 路径；
+- `llm.cli-model`（STRING，默认空字符串，环境变量兜底 `LLM_CLI_MODEL`）：留空时采用目标 CLI 默认模型；非空时 MUST 排除控制字符且长度受限。
+
+`llm.provider` 允许值 SHALL 扩展为 `api-key`、`chatgpt` 与 `cli`，缺省保持 `api-key`。系统 MUST NOT 将任何 CLI 登录令牌、外部 CLI 凭据文件内容或额外认证秘密写入 `config.toml`、普通配置导出或日志。Embedding SHALL 继续使用独立的有效 API Key 配置，MUST NOT 通过 CLI 子进程执行向量化，切换 `llm.provider` 为 `cli` MUST NOT 自动启用或关闭 Embedding。
+
+#### Scenario: CLI 配置环境变量兜底与 TOML 覆盖
+- **WHEN** 用户未在 `config.toml` 中设置 CLI 键而环境设置 `LLM_PROVIDER=cli`、`LLM_CLI_BACKEND=antigravity`、`LLM_CLI_MODEL=gemini-4-neon`
+- **THEN** 有效配置解析为对应环境变量值并标注环境来源；后续在 `config.toml` 显式写入新值时以 TOML 为准
+
+#### Scenario: 使用 CLI 模式并保持 Embedding 独立
+- **WHEN** 当前对话连接切换为 `llm.provider = "cli"` 且用户原先启用了或禁用了 Embedding
+- **THEN** Embedding 保持原启用状态并继续按自身 `embedding.*` API Key 配置运行，绝不改走 CLI 进程
 
 ### Requirement: SPEC-TOML-PRIV-001 应用排除配置与热生效
 系统 SHALL 支持 `events.collection.excludeApps` 字符串键，默认空，表示前台时完全不采集的应用；`wiki.privacy.excludeApps` 与 `wiki.privacy.excludeSites` SHALL 保持原键名，语义为对模型隐藏的应用与网站。三个键均 SHALL 接受逗号或分号分隔的列表，去除首尾空白并忽略空项，按不区分大小写比较；应用 SHALL 按可执行文件名完整匹配。

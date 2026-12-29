@@ -13,6 +13,8 @@ public final class Ontology {
     public static final Set<String> EDITABLE = Set.of("project", "topic");
     public static final int MAX_PREFERENCES = 50;
     public static final int MAX_DISMISSED = 50000;
+    public static final int MAX_DEFERRED = 50000;
+    public static final int MAX_BATCH_DECISIONS = 20000;
 
     public static final class UndoConflictException extends IllegalStateException {
         public UndoConflictException(String message) { super(message); }
@@ -99,13 +101,16 @@ public final class Ontology {
     }
 
     public record UserState(Map<String, Entity> entities, Map<String, Decision> decisions, Map<String, String> redirects,
-                            Set<String> dismissedActivities, List<PreferenceRule> preferences) {
+                            Set<String> dismissedActivities, List<PreferenceRule> preferences,
+                            Set<String> deferredActivities) {
         public UserState {
             entities = Map.copyOf(entities); decisions = Map.copyOf(decisions); redirects = Map.copyOf(redirects);
             dismissedActivities = dismissedActivities == null ? Set.of() : Set.copyOf(dismissedActivities);
             preferences = preferences == null ? List.of() : List.copyOf(preferences);
+            deferredActivities = deferredActivities == null ? Set.of() : Set.copyOf(deferredActivities);
             if (entities.size() > 10000 || decisions.size() > 100000 || redirects.size() > 100000
-                    || dismissedActivities.size() > MAX_DISMISSED || preferences.size() > MAX_PREFERENCES) {
+                    || dismissedActivities.size() > MAX_DISMISSED || deferredActivities.size() > MAX_DEFERRED
+                    || preferences.size() > MAX_PREFERENCES) {
                 throw new IllegalArgumentException("User data exceeds budget");
             }
             for (var entry : entities.entrySet()) {
@@ -115,6 +120,7 @@ public final class Ontology {
                 if (!entry.getKey().equals(entry.getValue().key())) throw new IllegalArgumentException("Invalid user decision identity");
             }
             for (String dismissed : dismissedActivities) required(dismissed, 256, "dismissed activity");
+            for (String deferred : deferredActivities) required(deferred, 256, "deferred activity");
             Set<String> prefIds = new HashSet<>();
             for (PreferenceRule pref : preferences) {
                 Objects.requireNonNull(pref, "preference");
@@ -131,7 +137,11 @@ public final class Ontology {
                 if (!entities.containsKey(target)) throw new IllegalArgumentException("Dangling entity redirect");
             }
         }
-        public static UserState empty() { return new UserState(Map.of(), Map.of(), Map.of(), Set.of(), List.of()); }
+        public UserState(Map<String, Entity> entities, Map<String, Decision> decisions, Map<String, String> redirects,
+                         Set<String> dismissedActivities, List<PreferenceRule> preferences) {
+            this(entities, decisions, redirects, dismissedActivities, preferences, Set.of());
+        }
+        public static UserState empty() { return new UserState(Map.of(), Map.of(), Map.of(), Set.of(), List.of(), Set.of()); }
     }
 
     public record NewProjectSpec(String clientKey, String name, String description, List<String> aliases) {
@@ -155,7 +165,7 @@ public final class Ontology {
         public ActivityDecision {
             activityId = required(activityId, 256, "activityId");
             action = required(action, 32, "action");
-            if (!Set.of("assign", "reject", "dismiss", "restore").contains(action)) {
+            if (!Set.of("assign", "reject", "dismiss", "restore", "defer", "undefer").contains(action)) {
                 throw new IllegalArgumentException("Invalid batch activity action");
             }
             projectId = bounded(projectId, 256, "projectId").strip();
@@ -173,18 +183,24 @@ public final class Ontology {
             activityDecisions = activityDecisions == null ? List.of() : List.copyOf(activityDecisions);
             newPreferences = newPreferences == null ? List.of() : newPreferences.stream()
                     .filter(Objects::nonNull).map(String::strip).filter(s -> !s.isEmpty()).distinct().toList();
-            if (newProjects.size() > 20 || aliasAdditions.size() > 100 || activityDecisions.size() > 200 || newPreferences.size() > 20) {
+            if (newProjects.size() > 20 || aliasAdditions.size() > 100
+                    || activityDecisions.size() > MAX_BATCH_DECISIONS || newPreferences.size() > 20) {
                 throw new IllegalArgumentException("Batch plan exceeds budget");
             }
         }
     }
 
     public record BatchResult(String undoToken, List<Entity> createdProjects, int assignedCount,
-                              int dismissedCount, int skippedCount, List<PreferenceRule> addedPreferences) {
+                              int dismissedCount, int deferredCount, int skippedCount,
+                              List<PreferenceRule> addedPreferences) {
         public BatchResult {
             undoToken = required(undoToken, 128, "undoToken");
             createdProjects = createdProjects == null ? List.of() : List.copyOf(createdProjects);
             addedPreferences = addedPreferences == null ? List.of() : List.copyOf(addedPreferences);
+        }
+        public BatchResult(String undoToken, List<Entity> createdProjects, int assignedCount,
+                           int dismissedCount, int skippedCount, List<PreferenceRule> addedPreferences) {
+            this(undoToken, createdProjects, assignedCount, dismissedCount, 0, skippedCount, addedPreferences);
         }
     }
 
@@ -194,11 +210,50 @@ public final class Ontology {
     public record WorkspaceActivity(String id, String title, String description, Instant start, Instant end,
                                     String periodMeaning, List<String> apps, List<Evidence> evidence,
                                     String status, String projectId, String projectName,
-                                    List<String> candidateProjectIds, boolean dismissed) {}
+                                    List<String> candidateProjectIds, boolean dismissed, boolean deferred) {
+        public WorkspaceActivity(String id, String title, String description, Instant start, Instant end,
+                                 String periodMeaning, List<String> apps, List<Evidence> evidence,
+                                 String status, String projectId, String projectName,
+                                 List<String> candidateProjectIds, boolean dismissed) {
+            this(id, title, description, start, end, periodMeaning, apps, evidence, status,
+                    projectId, projectName, candidateProjectIds, dismissed, false);
+        }
+    }
 
     public record WorkspaceView(List<WorkspaceProject> projects, List<WorkspaceActivity> activities,
-                                int pendingCount, int dismissedCount, List<PreferenceRule> preferences,
-                                Map<String, String> coverage, String periodMeaning) {}
+                                int pendingCount, int dismissedCount, int deferredCount,
+                                int highConfidenceInferredCount, List<PreferenceRule> preferences,
+                                Map<String, String> coverage, String periodMeaning) {
+        public WorkspaceView(List<WorkspaceProject> projects, List<WorkspaceActivity> activities,
+                             int pendingCount, int dismissedCount, List<PreferenceRule> preferences,
+                             Map<String, String> coverage, String periodMeaning) {
+            this(projects, activities, pendingCount, dismissedCount, 0, 0, preferences, coverage, periodMeaning);
+        }
+    }
+
+    public record HighConfidenceGroup(String projectId, String projectName, int totalCount,
+                                      List<WorkspaceActivity> sampleActivities,
+                                      List<String> matchedTerms,
+                                      Map<String, String> matchedTermByActivityId) {
+        public HighConfidenceGroup {
+            sampleActivities = sampleActivities == null ? List.of() : List.copyOf(sampleActivities);
+            matchedTerms = matchedTerms == null ? List.of() : List.copyOf(matchedTerms);
+            matchedTermByActivityId = matchedTermByActivityId == null ? Map.of() : Map.copyOf(matchedTermByActivityId);
+        }
+        public HighConfidenceGroup(String projectId, String projectName, int totalCount,
+                                   List<WorkspaceActivity> sampleActivities) {
+            this(projectId, projectName, totalCount, sampleActivities, List.of(), Map.of());
+        }
+    }
+    public record HighConfidencePreview(int totalActivities, List<HighConfidenceGroup> groups) {}
+
+    /** Pure ASCII aliases require >= 3 chars; aliases containing non-Latin chars require >= 2 code points. */
+    public static boolean isHighConfidenceAlias(String rawAlias) {
+        String alias = normalize(rawAlias);
+        if (alias.isEmpty()) return false;
+        boolean asciiOnly = alias.chars().allMatch(c -> c < 128);
+        return asciiOnly ? alias.length() >= 3 : alias.codePointCount(0, alias.length()) >= 2;
+    }
 
     public record Page<T>(List<T> items, int offset, int limit, int total, boolean hasMore, Map<String, String> coverage) {}
     public record Relation(Assertion assertion, Entity other) {}

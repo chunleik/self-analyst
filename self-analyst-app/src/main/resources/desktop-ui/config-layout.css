@@ -70,33 +70,12 @@
 #config-modal .config-raw-editor { height: clamp(165px, 36dvh, 390px); min-height: 130px; padding: 14px 16px; border: 0; border-top: 1px solid var(--border-color); border-radius: 0; font-size: 12px; line-height: 1.9; }
 #config-modal .config-raw-editor:focus { outline: 2px solid #70aa91; outline-offset: -2px; }
 #config-modal .config-runtime-status { margin-top: 18px; padding: 0; font-size: 12px; overflow-wrap: anywhere; }
-#config-modal .config-runtime-status ul, #config-modal #llm-runtime { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); padding: 0; margin: 10px 0; gap: 9px; }
-#config-modal .config-runtime-status li, #config-modal #llm-runtime li { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 12px; font-size: 12px; overflow-wrap: anywhere; }
-#config-modal .config-runtime-status li span:last-child, #config-modal #llm-runtime li span:last-child { font-size: 11px; color: var(--text-secondary); }
+#config-modal .config-runtime-status ul { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); padding: 0; margin: 10px 0; gap: 9px; }
+#config-modal .config-runtime-status li { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 12px; font-size: 12px; overflow-wrap: anywhere; }
+#config-modal .config-runtime-status li span:last-child { font-size: 11px; color: var(--text-secondary); }
 #config-modal .config-runtime-status details { border-top: 1px solid var(--border-color); padding-top: 10px; margin-top: 14px; }
 #config-modal .config-runtime-status table { table-layout: fixed; font-size: 11px; }
 #config-modal .config-runtime-status th, #config-modal .config-runtime-status td { border-bottom: 1px solid var(--border-color); }
-#config-modal .llm-settings header { margin: 0 0 20px; }
-#config-modal .llm-settings header h3 { font-size: 19px; margin-bottom: 5px; }
-#config-modal .llm-settings header p { font-size: 12px; }
-#config-modal .llm-form-section { margin-bottom: 20px; }
-#config-modal .llm-settings h4 { font-size: 12px; display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
-#config-modal .config-step { display: inline-grid; place-items: center; width: 22px; height: 22px; border: 1px solid var(--border-color); border-radius: 6px; font-size: 10px; color: var(--accent); }
-#config-modal .llm-field-grid { gap: 14px 18px; }
-#config-modal .llm-field { min-width: 0; }
-#config-modal .llm-settings label { font-size: 12px; font-weight: 500; }
-#config-modal .llm-settings input, #config-modal .llm-settings select { padding: 9px 11px; font-size: 12px; margin-top: 6px; background: var(--bg-input); }
-#config-modal .llm-input-row { display: flex; gap: 8px; align-items: center; }
-#config-modal .llm-input-row input { flex: 1; width: 0; }
-#config-modal .llm-input-row > .btn { flex-shrink: 0; font-size: 11px; margin-top: 6px; }
-#config-modal .llm-field-meta, #config-modal #llm-key-state, #config-modal .llm-hint { font-size: 11px; }
-#config-modal .llm-hint { margin-top: 10px; }
-#config-modal .llm-link-button { border: 0; background: none; padding: 2px 0; color: var(--accent); font-size: 11px; }
-#config-modal .llm-credential-actions { display: flex; gap: 16px; flex-wrap: wrap; }
-#config-modal .llm-probes { background: var(--config-wash); padding: 12px 14px; margin: 18px 0; }
-#config-modal .llm-probes p, #config-modal #llm-discover-result { font-size: 12px; overflow-wrap: anywhere; }
-#config-modal .llm-model-candidates { display: flex; gap: 6px; flex-wrap: wrap; max-height: 140px; overflow: auto; }
-#config-modal .llm-model-candidates button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; font: 11px var(--font-mono); }
 #config-modal .runtime-storage { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 20px 24px; margin: 0; border: 0; }
 #config-modal .mcp-management {
   flex: 1; min-height: 0; min-width: 0; width: 100%; max-width: none; margin: 0;
@@ -143,8 +122,6 @@
   #config-modal .config-action-bar { padding: 10px 15px; flex-wrap: wrap; gap: 8px; }
   #config-modal .config-action-meta { flex-basis: 100%; }
   #config-modal .config-action-buttons { margin-left: auto; justify-content: flex-end; width: auto; }
-  #config-modal .llm-field-grid { grid-template-columns: 1fr; }
-  #config-modal .llm-field-meta { flex-wrap: wrap; }
   #config-modal .storage-stats { grid-template-columns: 1fr 1fr; }
   #config-modal .storage-location-row { grid-template-columns: 65px minmax(0, 1fr); }
   #config-modal .storage-backup { flex-direction: column; align-items: flex-start; }

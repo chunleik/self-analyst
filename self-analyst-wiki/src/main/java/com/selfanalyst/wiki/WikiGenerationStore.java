@@ -122,11 +122,44 @@ public final class WikiGenerationStore implements AutoCloseable {
     public static String periodKey(WikiPeriod period) {
         Objects.requireNonNull(period);
         Objects.requireNonNull(period.level());
-        Objects.requireNonNull(period.start());
-        Objects.requireNonNull(period.end());
-        if (!period.start().isBefore(period.end())) throw new IllegalArgumentException("Invalid Wiki period");
-        String timezone = ZoneId.of(period.timezone()).getId();
-        return hash(period.level().name() + "\n" + period.start() + "\n" + period.end() + "\n" + timezone);
+        return periodKey(period.level().name(), period.start(), period.end(), period.timezone());
+    }
+
+    public static String periodKey(String levelName, Instant start, Instant end, String timezoneName) {
+        Objects.requireNonNull(levelName);
+        Objects.requireNonNull(start);
+        Objects.requireNonNull(end);
+        if (!start.isBefore(end)) throw new IllegalArgumentException("Invalid Wiki period");
+        String timezone = ZoneId.of(timezoneName).getId();
+        return hash(levelName + "\n" + start + "\n" + end + "\n" + timezone);
+    }
+
+    /** Purges retired summary periods from checkpoints, calls, runs, and periods without touching active ledgers. */
+    public synchronized int purgePeriods(java.util.Collection<String> periodKeys) {
+        if (periodKeys == null || periodKeys.isEmpty()) return 0;
+        java.util.LinkedHashSet<String> validKeys = new java.util.LinkedHashSet<>();
+        for (String key : periodKeys) {
+            requireHash(key);
+            validKeys.add(key);
+        }
+        int deleted = transaction(() -> {
+            int total = 0;
+            for (String key : validKeys) {
+                total += update("""
+                        DELETE FROM generation_checkpoints WHERE generation_key IN
+                        (SELECT generation_key FROM generation_runs WHERE period_key=?)
+                        """, key);
+                total += update("DELETE FROM generation_calls WHERE period_key=?", key);
+                total += update("DELETE FROM generation_runs WHERE period_key=?", key);
+                total += update("DELETE FROM generation_periods WHERE period_key=?", key);
+            }
+            return total;
+        });
+        if (deleted > 0) {
+            try { execute("VACUUM"); }
+            catch (SQLException error) { throw storageError(error); }
+        }
+        return deleted;
     }
 
     public synchronized Reservation reserve(String periodKey, String generationKey, String nodeKey,

@@ -35,10 +35,13 @@ class DesktopSummaryRepairHttpTest {
         Config config = Config.testDefaults(temp);
         try (Database database = new Database(temp.resolve("events"));
              WikiStore wiki = new WikiStore(temp.resolve("wiki.db"))) {
-            Instant start = Instant.parse("2026-01-01T10:00:00Z");
-            wiki.upsert(new WikiEntry("hour", WikiLevel.HOUR, start, start.plusSeconds(3600), "UTC", WikiStatus.FAILED,
+            Instant start = Instant.parse("2026-01-01T04:00:00Z");
+            wiki.upsert(new WikiEntry("half", WikiLevel.HALF_DAY, start, start.plusSeconds(8 * 3600), "UTC", WikiStatus.FAILED,
                     null, null, List.of(), new WikiEntry.WikiMetrics(120, 20, 1, List.of(), Map.of()),
                     List.of(), "fake", "v1", 2, null, "WIKI_EVIDENCE_UNSUPPORTED_CLAIM:summary", start, start, null));
+            wiki.upsert(new WikiEntry("hour", WikiLevel.HOUR, start, start.plusSeconds(3600), "UTC", WikiStatus.FAILED,
+                    null, null, List.of(), new WikiEntry.WikiMetrics(60, 0, 1, List.of(), Map.of()),
+                    List.of(), "fake", "v1", 1, null, "WIKI_EVIDENCE_UNSUPPORTED_CLAIM:summary", start, start, null));
             DesktopServer desktop = new DesktopServer(config, null,
                     new EventStore(database, PulseTimeConfig.DEFAULT), null, null, null,
                     true, null, null, null, null, new UserConfigStore(temp.resolve("config")), wiki);
@@ -47,8 +50,10 @@ class DesktopSummaryRepairHttpTest {
                 app.start(0); base = "http://127.0.0.1:" + app.port();
                 JsonNode session = request("POST", "/desktop/chat/sessions", Map.of("source", "summary_repair"), 201);
                 String sessionId = session.path("id").asText();
-                JsonNode opened = request("POST", "/desktop/summary-repairs", Map.of("sessionId", sessionId, "targetId", "hour", "expectedTargetRevision", 0), 200);
-                assertEquals("HOUR", opened.path("target").path("level").asText());
+                JsonNode retired = request("POST", "/desktop/summary-repairs", Map.of("sessionId", sessionId, "targetId", "hour", "expectedTargetRevision", 0), 400);
+                assertEquals("WIKI_REPAIR_TARGET_NOT_REPAIRABLE", retired.path("code").asText());
+                JsonNode opened = request("POST", "/desktop/summary-repairs", Map.of("sessionId", sessionId, "targetId", "half", "expectedTargetRevision", 0), 200);
+                assertEquals("HALF_DAY", opened.path("target").path("level").asText());
                 assertEquals(start.toString(), opened.path("target").path("periodStart").asText());
                 assertFalse(opened.path("failureTextAvailable").asBoolean());
                 String repairId = opened.path("draft").path("id").asText();
@@ -68,7 +73,7 @@ class DesktopSummaryRepairHttpTest {
                 assertEquals("summary_repair", recovered.path("contextSnapshot").path("type").asText());
                 assertEquals("committed", recovered.path("repair").path("draft").path("state").asText());
                 request("DELETE", "/desktop/chat/sessions/" + sessionId, null, 200);
-                assertEquals("user_confirmed", wiki.versionedEntry("hour").entry().taskSegments().getFirst().claimType());
+                assertEquals("user_confirmed", wiki.versionedEntry("half").entry().taskSegments().getFirst().claimType());
                 request("GET", "/desktop/summary-repairs/" + repairId + "?sessionId=" + sessionId, null, 404);
             } finally { app.stop(); desktop.shutdown(); }
         }

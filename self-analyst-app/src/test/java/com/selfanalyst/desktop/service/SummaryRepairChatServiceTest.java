@@ -26,8 +26,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SummaryRepairChatServiceTest {
     @TempDir Path directory;
-    private static final WikiPeriod PERIOD = new WikiPeriod(WikiLevel.HOUR,
-            Instant.parse("2026-01-01T10:00:00Z"), Instant.parse("2026-01-01T11:00:00Z"), "UTC");
+    private static final WikiPeriod PERIOD = new WikiPeriod(WikiLevel.HALF_DAY,
+            Instant.parse("2026-01-01T04:00:00Z"), Instant.parse("2026-01-01T12:00:00Z"), "UTC");
     private static final String KEY = WikiGenerationStore.periodKey(PERIOD);
     private static final String CANDIDATE = """
             {"summary":"查看数据库同步设计。","primaryTask":"数据库同步设计","taskSegments":[
@@ -396,7 +396,7 @@ class SummaryRepairChatServiceTest {
         Fixture(Supplier<WikiPrivacyPolicy> privacy) {
             var metrics = new WikiEntry.WikiMetrics(1200, 0, 1,
                     List.of(new WikiEntry.AppDuration("IDE", 1200)), Map.of());
-            wiki.upsert(new WikiEntry("target", WikiLevel.HOUR, PERIOD.start(), PERIOD.end(), "UTC", WikiStatus.FAILED,
+            wiki.upsert(new WikiEntry("target", WikiLevel.HALF_DAY, PERIOD.start(), PERIOD.end(), "UTC", WikiStatus.FAILED,
                     null, null, List.of(), metrics, List.of(), null, null, 1, null,
                     "WIKI_EVIDENCE_UNSUPPORTED", PERIOD.end(), PERIOD.end(), null));
             var selection = new WikiTitleSampler.Selection(List.of(new WikiTitleSampler.Fact("f1", "window", "IDE",

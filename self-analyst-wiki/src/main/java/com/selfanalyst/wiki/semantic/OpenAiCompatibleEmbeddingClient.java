@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -15,13 +16,20 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
-public class OpenAiCompatibleEmbeddingClient implements EmbeddingClient {
+public class OpenAiCompatibleEmbeddingClient implements EmbeddingClient, AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleEmbeddingClient.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private final HttpClient client;
+    private final Object clientLock = new Object();
+    private final Supplier<String> proxyKeySupplier;
+    private final Function<String, ProxySelector> proxySelectorFactory;
+    private volatile String activeProxyKey;
+    private volatile HttpClient client;
     private final String url;
     private final String apiKey;
     private final String model;
@@ -39,6 +47,14 @@ public class OpenAiCompatibleEmbeddingClient implements EmbeddingClient {
     public OpenAiCompatibleEmbeddingClient(String baseUrl, String apiKey, String model,
                                             int dimensions, Duration timeout,
                                             boolean sendEncodingFormat, UsageRecorder usageRecorder) {
+        this(baseUrl, apiKey, model, dimensions, timeout, sendEncodingFormat, usageRecorder, null, null);
+    }
+
+    public OpenAiCompatibleEmbeddingClient(String baseUrl, String apiKey, String model,
+                                            int dimensions, Duration timeout,
+                                            boolean sendEncodingFormat, UsageRecorder usageRecorder,
+                                            Supplier<String> proxyKeySupplier,
+                                            Function<String, ProxySelector> proxySelectorFactory) {
         this.url = baseUrl.replaceAll("/+$", "") + "/embeddings";
         this.apiKey = apiKey;
         this.model = model;
@@ -46,9 +62,59 @@ public class OpenAiCompatibleEmbeddingClient implements EmbeddingClient {
         this.timeout = timeout;
         this.sendEncodingFormat = sendEncodingFormat;
         this.usageRecorder = usageRecorder != null ? usageRecorder : UsageRecorder.NOOP;
-        this.client = HttpClient.newBuilder()
-                .connectTimeout(timeout)
-                .build();
+        this.proxyKeySupplier = proxyKeySupplier;
+        this.proxySelectorFactory = proxySelectorFactory;
+        if (proxyKeySupplier == null || proxySelectorFactory == null) {
+            this.client = HttpClient.newBuilder()
+                    .connectTimeout(timeout)
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .build();
+        }
+    }
+
+    private HttpClient currentClient() {
+        if (proxyKeySupplier == null || proxySelectorFactory == null) {
+            return client;
+        }
+        String key = proxyKeySupplier.get();
+        HttpClient existing = client;
+        if (existing != null && Objects.equals(key, activeProxyKey)) {
+            return existing;
+        }
+        HttpClient previous = null;
+        HttpClient selected;
+        synchronized (clientLock) {
+            if (client == null || !Objects.equals(key, activeProxyKey)) {
+                previous = client;
+                HttpClient.Builder builder = HttpClient.newBuilder()
+                        .connectTimeout(timeout)
+                        .followRedirects(HttpClient.Redirect.NEVER);
+                ProxySelector selector = proxySelectorFactory.apply(key);
+                if (selector != null) {
+                    builder.proxy(selector);
+                }
+                client = builder.build();
+                activeProxyKey = key;
+            }
+            selected = client;
+        }
+        if (previous != null) {
+            previous.shutdown();
+        }
+        return selected;
+    }
+
+    @Override
+    public void close() {
+        HttpClient toClose;
+        synchronized (clientLock) {
+            toClose = client;
+            client = null;
+            activeProxyKey = null;
+        }
+        if (toClose != null) {
+            toClose.shutdownNow();
+        }
     }
 
     @Override
@@ -71,7 +137,7 @@ public class OpenAiCompatibleEmbeddingClient implements EmbeddingClient {
                     .POST(HttpRequest.BodyPublishers.ofString(bodyJson))
                     .build();
 
-            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = currentClient().send(req, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() != 200) {
                 throw new RuntimeException("Embedding API returned HTTP " + resp.statusCode()
                         + ": " + truncate(resp.body(), 200));

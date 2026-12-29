@@ -27,10 +27,10 @@ class WikiAggregateRepairTest {
     }
 
     static void children(WikiStore store, WikiEntry parent) {
-        WikiLevel level = parent.level() == WikiLevel.DAY ? WikiLevel.HALF_DAY : WikiLevel.HOUR;
+        if (parent.level() != WikiLevel.DAY) return;
         int i = 0;
-        for (var period : WikiPeriodFactory.generate(parent.periodStart(), parent.periodEnd(), level, ZoneOffset.UTC)) {
-            store.upsert(entry("child-" + i++, level, period.start(), period.end(), WikiStatus.SUMMARIZED));
+        for (var period : WikiPeriodFactory.generate(parent.periodStart(), parent.periodEnd(), WikiLevel.HALF_DAY, ZoneOffset.UTC)) {
+            store.upsert(entry("child-" + i++, WikiLevel.HALF_DAY, period.start(), period.end(), WikiStatus.SUMMARIZED));
         }
     }
 
@@ -52,29 +52,27 @@ class WikiAggregateRepairTest {
     }
 
     @Test void failedAndBudgetExhaustedParentsCanBeSavedLocallyWithoutChangingUsageOrChildren() {
-        for (WikiLevel level : List.of(WikiLevel.HALF_DAY, WikiLevel.DAY)) {
-            for (boolean budget : List.of(false, true)) {
-                try (var store = new WikiStore(directory.resolve(level + "-" + budget + ".db"))) {
-                    var parent = entry("parent", level, START, level == WikiLevel.DAY ? END : START.plusSeconds(28800), WikiStatus.FAILED);
-                    store.upsert(parent); children(store, parent);
-                    if (budget) store.markGenerationFailureIfRevision(parent, store.revision(parent.id()), null,
-                            Map.of("state", "period_budget", "reason", "WIKI_PERIOD_BUDGET_EXHAUSTED", "calls", 12, "tokens", 195091),
-                            Instant.parse("9999-12-31T00:00:00Z"), false);
-                    assertTrue(WikiRepairService.repairable(store, store.versionedEntry("parent").entry(), CLOCK.instant()));
-                    var service = service(store); var valid = valid(service);
-                    var committed = service.commit("session", valid.draft().id(), valid.draft().draftRevision(), "save");
-                    assertEquals(level, committed.target().level());
-                    var saved = store.versionedEntry("parent").entry();
-                    assertEquals(WikiStatus.SUMMARIZED, saved.status());
-                    assertEquals(parent.metrics().activeSeconds(), saved.metrics().activeSeconds());
-                    assertEquals(parent.metrics().afkSeconds(), saved.metrics().afkSeconds());
-                    assertEquals(0, store.revision("child-0"));
-                    if (budget) {
-                        assertEquals(12, WikiGenerationProgress.from(saved).get("calls"));
-                        assertEquals(195091, WikiGenerationProgress.from(saved).get("tokens"));
-                    }
-                    assertFalse(WikiRepairService.repairable(store, saved, CLOCK.instant()));
+        for (boolean budget : List.of(false, true)) {
+            try (var store = new WikiStore(directory.resolve("DAY-" + budget + ".db"))) {
+                var parent = entry("parent", WikiLevel.DAY, START, END, WikiStatus.FAILED);
+                store.upsert(parent); children(store, parent);
+                if (budget) store.markGenerationFailureIfRevision(parent, store.revision(parent.id()), null,
+                        Map.of("state", "period_budget", "reason", "WIKI_PERIOD_BUDGET_EXHAUSTED", "calls", 12, "tokens", 195091),
+                        Instant.parse("9999-12-31T00:00:00Z"), false);
+                assertTrue(WikiRepairService.repairable(store, store.versionedEntry("parent").entry(), CLOCK.instant()));
+                var service = service(store); var valid = valid(service);
+                var committed = service.commit("session", valid.draft().id(), valid.draft().draftRevision(), "save");
+                assertEquals(WikiLevel.DAY, committed.target().level());
+                var saved = store.versionedEntry("parent").entry();
+                assertEquals(WikiStatus.SUMMARIZED, saved.status());
+                assertEquals(parent.metrics().activeSeconds(), saved.metrics().activeSeconds());
+                assertEquals(parent.metrics().afkSeconds(), saved.metrics().afkSeconds());
+                assertEquals(0, store.revision("child-0"));
+                if (budget) {
+                    assertEquals(12, WikiGenerationProgress.from(saved).get("calls"));
+                    assertEquals(195091, WikiGenerationProgress.from(saved).get("tokens"));
                 }
+                assertFalse(WikiRepairService.repairable(store, saved, CLOCK.instant()));
             }
         }
     }
@@ -116,7 +114,7 @@ class WikiAggregateRepairTest {
 
     @Test void aggregateRepairRetainsConfirmedChildProvenance() {
         try (var store = new WikiStore(directory.resolve("provenance.db"))) {
-            var parent = entry("parent", WikiLevel.HALF_DAY, START, START.plusSeconds(28800), WikiStatus.FAILED);
+            var parent = entry("parent", WikiLevel.DAY, START, END, WikiStatus.FAILED);
             store.upsert(parent); children(store, parent);
             var child = store.versionedEntry("child-0").entry();
             store.markFailed(child.id(), "WIKI_EVIDENCE_UNSUPPORTED_CLAIM", END);
@@ -144,5 +142,6 @@ class WikiAggregateRepairTest {
         assertFalse(WikiRepairService.repairable(entry("pending", WikiLevel.DAY, START, END, WikiStatus.PENDING), CLOCK.instant()));
         assertFalse(WikiRepairService.repairable(entry("future", WikiLevel.DAY, START, END, WikiStatus.FAILED), START));
         assertFalse(WikiRepairService.repairable(entry("week", WikiLevel.WEEK, START, END, WikiStatus.FAILED), CLOCK.instant()));
+        assertFalse(WikiRepairService.repairable(entry("hour", WikiLevel.HOUR, START, START.plusSeconds(3600), WikiStatus.FAILED), CLOCK.instant()));
     }
 }

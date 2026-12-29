@@ -21,11 +21,11 @@ import java.util.Map;
  * Syncs WikiStore summaries into AW event buckets so they appear as readable
  * swim-lane rows in the AW timeline, replacing the dense content axis.
  *
- * Three buckets are maintained:
- *   wiki-hourly_<hostname>
+ * Two buckets are maintained:
  *   wiki-halfday_<hostname>
  *   wiki-daily_<hostname>
  *
+ * Legacy wiki-hourly_<hostname> buckets are deleted idempotently before sync.
  * Each bucket is rebuilt from the last 7 days of DONE wiki entries every
  * SYNC_INTERVAL_MS milliseconds.
  */
@@ -35,9 +35,9 @@ public class WikiSummaryWatcher extends Thread {
     private static final long SYNC_INTERVAL_MS = 2 * 60 * 1000L;
     private static final int LOOKBACK_DAYS = 7;
     static final String CLIENT = "wiki";
+    private static final String LEGACY_HOURLY_PREFIX = "wiki-hourly";
 
     private static final Map<WikiLevel, String> LEVEL_SUFFIX = Map.of(
-            WikiLevel.HOUR,     "wiki-hourly",
             WikiLevel.HALF_DAY, "wiki-halfday",
             WikiLevel.DAY,      "wiki-daily"
     );
@@ -84,6 +84,7 @@ public class WikiSummaryWatcher extends Thread {
     // ── Sync ───────────────────────────────────────────────────────────
 
     private void sync() {
+        purgeLegacyHourlyBucket();
         Instant start = Instant.now().minus(LOOKBACK_DAYS, ChronoUnit.DAYS);
         Instant end   = Instant.now().plus(1, ChronoUnit.DAYS);
 
@@ -132,8 +133,21 @@ public class WikiSummaryWatcher extends Thread {
         }
     }
 
+    private void purgeLegacyHourlyBucket() {
+        String legacyHourly = LEGACY_HOURLY_PREFIX + "_" + hostname;
+        if (bucketStore.get(legacyHourly).isPresent()) {
+            eventStore.deleteByBucket(legacyHourly);
+            bucketStore.delete(legacyHourly);
+            log.info("WikiSummaryWatcher: removed legacy bucket {}", legacyHourly);
+        }
+    }
+
     static String timelineBucketId(WikiLevel level, String hostname) {
-        return LEVEL_SUFFIX.get(level) + "_" + hostname;
+        String suffix = LEVEL_SUFFIX.get(level);
+        if (suffix == null) {
+            throw new IllegalArgumentException("Unsupported Wiki timeline bucket level: " + level);
+        }
+        return suffix + "_" + hostname;
     }
 
     private String bucketId(WikiLevel level) {

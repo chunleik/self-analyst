@@ -80,4 +80,31 @@ class ConfigToolsTest {
 
         assertTrue(result.contains("不支持修改配置键"), result);
     }
+
+    @Test
+    void llmProxyCannotBeChangedByAgent(@TempDir Path dir) throws Exception {
+        UserConfigStore store = new UserConfigStore(dir);
+        store.saveRaw("# existing configuration\n");
+        String before = store.readRaw();
+        ConfigTools tools = new ConfigTools(store);
+
+        String result = tools.setConfigValue("llm.proxy", "http://127.0.0.1:7897");
+
+        assertTrue(result.contains("不支持修改配置键"), result);
+        org.junit.jupiter.api.Assertions.assertEquals(before, store.readRaw());
+    }
+
+    @Test
+    void cliExecutionConfigKeysCannotBeChangedByAgent(@TempDir Path dir) throws Exception {
+        UserConfigStore store = new UserConfigStore(dir);
+        store.saveRaw("# existing configuration\n");
+        String before = store.readRaw();
+        ConfigTools tools = new ConfigTools(store);
+
+        for (String key : java.util.List.of("llm.provider", "llm.cli-backend", "llm.cli-command", "llm.cli-model")) {
+            String result = tools.setConfigValue(key, "codex");
+            assertTrue(result.contains("不支持修改配置键"), key + ": " + result);
+            org.junit.jupiter.api.Assertions.assertEquals(before, store.readRaw());
+        }
+    }
 }

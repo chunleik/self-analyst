@@ -154,7 +154,9 @@ class RuntimeStorageCompatibilityTest {
         }
         try (var wiki = new WikiStore(database)) { }
         assertTrue(Files.isRegularFile(database.resolveSibling("llm-wiki.db.before-summary-repair-v5.bak")));
+        assertTrue(Files.isRegularFile(database.resolveSibling("llm-wiki.db.before-level-prune-v6.bak")));
         Files.writeString(database.resolveSibling("llm-wiki.db.before-summary-repair-v5.bak.00000000-0000-0000-0000-000000000000.tmp"), "interrupted staging");
+        Files.writeString(database.resolveSibling("llm-wiki.db.before-level-prune-v6.bak.00000000-0000-0000-0000-000000000000.tmp"), "interrupted staging v6");
         Map<String, byte[]> before = snapshot();
         RuntimeStorageCompatibility.verify(root);
         Map<String, byte[]> after = snapshot();
@@ -166,10 +168,17 @@ class RuntimeStorageCompatibilityTest {
         Path database = root.resolve("memory/llm-wiki.db");
         try (var wiki = new WikiStore(database)) { }
         try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + database);
-             var statement = connection.createStatement()) { statement.execute("PRAGMA user_version=6"); }
+             var statement = connection.createStatement()) { statement.execute("PRAGMA user_version=7"); }
         byte[] original = Files.readAllBytes(database);
         assertThrows(RuntimeStorageGuard.StorageException.class, () -> RuntimeStorageCompatibility.verify(root));
         assertArrayEquals(original, Files.readAllBytes(database));
+        try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + database);
+             var statement = connection.createStatement()) {
+            statement.execute("PRAGMA user_version=6"); statement.execute("DROP TABLE wiki_retired_period_keys");
+        }
+        byte[] missingRetired = Files.readAllBytes(database);
+        assertThrows(RuntimeStorageGuard.StorageException.class, () -> RuntimeStorageCompatibility.verify(root));
+        assertArrayEquals(missingRetired, Files.readAllBytes(database));
         try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + database);
              var statement = connection.createStatement()) {
             statement.execute("PRAGMA user_version=5"); statement.execute("DROP TABLE wiki_repair_revisions");

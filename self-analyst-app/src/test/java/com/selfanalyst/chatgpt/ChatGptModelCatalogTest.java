@@ -107,4 +107,32 @@ class ChatGptModelCatalogTest {
     private ChatGptModelCatalog catalog(HttpServer server, String path) {
         return new ChatGptModelCatalog(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path), Duration.ofSeconds(2));
     }
+
+    @Test void routesRemoteCatalogThroughConfiguredProxy() throws Exception {
+        var proxyHits = new AtomicInteger();
+        var proxy = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        proxy.createContext("/", exchange -> {
+            proxyHits.incrementAndGet();
+            byte[] body = "{\"models\":[{\"slug\":\"gpt-test\",\"display_name\":\"GPT Test\",\"visibility\":\"list\"}]}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        proxy.start();
+        try {
+            String proxyUrl = "http://127.0.0.1:" + proxy.getAddress().getPort();
+            var catalog = new ChatGptModelCatalog(
+                    URI.create("http://chatgpt.mock.invalid/v1/models"),
+                    Duration.ofSeconds(2),
+                    com.selfanalyst.config.ModelProxy.selector(proxyUrl));
+            var result = catalog.fetch(() -> "private-token");
+            assertTrue(result.ok());
+            assertEquals(1, proxyHits.get());
+            assertEquals(java.util.List.of("gpt-test"),
+                    result.models().stream().map(ChatGptModelCatalog.Entry::slug).toList());
+        } finally {
+            proxy.stop(0);
+        }
+    }
 }

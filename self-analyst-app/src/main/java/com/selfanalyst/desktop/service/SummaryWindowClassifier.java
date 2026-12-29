@@ -83,7 +83,7 @@ public class SummaryWindowClassifier {
         slots.add(new Slot("thisWeek", "本周",
                 ActivityCalendar.start(monday, zone), now, false, true, WikiLevel.WEEK));
         slots.add(new Slot("lastTwoWeeks", "最近两周",
-                now.minus(Duration.ofDays(14)), now, false, true, WikiLevel.BIWEEK));
+                now.minus(Duration.ofDays(14)), now, false, true, null));
         slots.add(new Slot("thisMonth", "本月",
                 ActivityCalendar.start(today.withDayOfMonth(1), zone), now, false, true, WikiLevel.MONTH));
         return List.copyOf(slots);

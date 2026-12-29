@@ -1,7 +1,9 @@
 package com.selfanalyst.chatgpt;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.selfanalyst.config.ModelProxy;
 import java.io.ByteArrayOutputStream;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.*;
 import java.nio.ByteBuffer;
@@ -16,9 +18,20 @@ public final class ChatGptModelCatalog {
     private static final int MAX_BYTES = 1024 * 1024;
     private final URI endpoint;
     private final Duration timeout;
+    private final ProxySelector proxySelector;
 
-    public ChatGptModelCatalog() { this(URI.create("https://api.openai.com/v1/models"), Duration.ofSeconds(15)); }
-    ChatGptModelCatalog(URI endpoint, Duration timeout) { this.endpoint = endpoint; this.timeout = timeout; }
+    public ChatGptModelCatalog() { this(ModelProxy.selector(ModelProxy.DEFAULT)); }
+    public ChatGptModelCatalog(ProxySelector proxySelector) {
+        this(URI.create("https://api.openai.com/v1/models"), Duration.ofSeconds(15), proxySelector);
+    }
+    ChatGptModelCatalog(URI endpoint, Duration timeout) {
+        this(endpoint, timeout, ModelProxy.selector(ModelProxy.DEFAULT));
+    }
+    ChatGptModelCatalog(URI endpoint, Duration timeout, ProxySelector proxySelector) {
+        this.endpoint = endpoint;
+        this.timeout = timeout;
+        this.proxySelector = proxySelector == null ? ModelProxy.selector(ModelProxy.DEFAULT) : proxySelector;
+    }
     public record Entry(String slug, String displayName) {}
     public record Result(boolean ok, String code, List<Entry> models, boolean truncated) {}
 
@@ -35,6 +48,7 @@ public final class ChatGptModelCatalog {
         }
         if (token == null || token.isBlank()) return failure("authentication");
         try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
+                .proxy(proxySelector)
                 .followRedirects(HttpClient.Redirect.NEVER).build()) {
             var request = HttpRequest.newBuilder(endpoint).timeout(timeout)
                     .header("Authorization", "Bearer " + token).header("Accept", "application/json").GET().build();

@@ -409,7 +409,9 @@ test("scheduled-tasks CSS and Shadow DOM styles expand bubble width and avoid ha
   assert.ok(css.includes(".scheduled-row.is-three-col"));
   assert.ok(css.includes(".scheduled-row.is-four-col"));
   assert.ok(css.includes(".scheduled-danger-callout"));
-  assert.ok(css.includes(".scheduled-run-status.is-succeeded"));
+  assert.equal(css.includes(".scheduled-runs-list"), false);
+  assert.equal(css.includes(".scheduled-run-row"), false);
+  assert.equal(css.includes(".scheduled-run-status"), false);
 
   const hardcodedColorRe = /#[0-9a-fA-F]{3,8}\b|rgba?\(/;
   assert.equal(hardcodedColorRe.test(css), false, "scheduled-tasks.css must use theme CSS variables only");
@@ -611,7 +613,7 @@ test("empty MCP tools renders guidance and refresh action in both draft and upda
   }
 });
 
-test("viewer modal renders focused highlight, prompt block, and semantic run-history status pills", async () => {
+test("viewer modal renders focused highlight and prompt block without fetching or rendering run history", async () => {
   const h = createHarness("zh");
   h.state.scheduledTasks = [{
     id: "task001",
@@ -624,23 +626,9 @@ test("viewer modal renders focused highlight, prompt block, and semantic run-his
     misfirePolicy: "catch_up_once",
     deliveryMode: "bound_session",
     targetSessionId: "a".repeat(32),
+    lastRunStatus: "SUCCEEDED",
     allowedMcpTools: []
   }];
-  const origApi = h.ctx.api.scheduledTasks;
-  h.ctx.api.scheduledTasks = (p, m, b) => {
-    if (m === "GET" && p.startsWith("/task001/runs")) {
-      return Promise.resolve({
-        runs: [
-          { startedAt: "2026-12-24T07:10:00Z", triggerType: "scheduled", status: "SUCCEEDED" },
-          { startedAt: "2026-12-23T07:10:00Z", triggerType: "scheduled", status: "FAILED", errorCode: "timeout" },
-          { startedAt: "2026-12-22T07:10:00Z", triggerType: "scheduled", status: "SKIPPED_MISFIRE" },
-          { startedAt: "2026-12-21T07:10:00Z", triggerType: "manual", status: "CANCELLED" },
-          { startedAt: "2026-12-20T07:10:00Z", triggerType: "manual", status: "RUNNING" }
-        ]
-      });
-    }
-    return origApi(p, m, b);
-  };
 
   h.ctx.openScheduledTasksModal(h.elements["scheduled-tasks-view-btn"], "task001");
   await new Promise(r => setTimeout(r, 15));
@@ -648,19 +636,20 @@ test("viewer modal renders focused highlight, prompt block, and semantic run-his
   const body = h.elements["scheduled-tasks-modal-body"];
   assert.ok(body.querySelector(".scheduled-card.is-focused"));
   assert.ok(body.querySelector(".scheduled-detail-prompt"));
+  assert.ok(body.textContent.includes("SUCCEEDED"));
   assert.equal(body.querySelectorAll("button").length, 0);
-  const pills = body.querySelectorAll(".scheduled-run-status");
-  assert.equal(pills.length, 5);
-  assert.ok(pills[0].className.includes("is-succeeded"));
-  assert.ok(pills[1].className.includes("is-failed"));
-  assert.ok(pills[2].className.includes("is-skipped"));
-  assert.ok(pills[3].className.includes("is-cancelled"));
-  assert.ok(pills[4].className.includes("is-running"));
+  assert.equal(body.querySelectorAll(".scheduled-runs-list").length, 0);
+  assert.equal(body.querySelectorAll(".scheduled-run-row").length, 0);
+  assert.equal(body.querySelectorAll(".scheduled-run-status").length, 0);
+  assert.equal(h.calls.some(c => c.path.includes("/runs")), false);
 
-  // Opening via View button (no focusTaskId) also auto-loads runs without action buttons
+  // Opening via View button (no focusTaskId) also omits run history and /runs calls
   h.ctx.closeScheduledTasksModal();
   h.ctx.openScheduledTasksModal(h.elements["scheduled-tasks-view-btn"]);
   await new Promise(r => setTimeout(r, 15));
   assert.equal(body.querySelectorAll("button").length, 0);
-  assert.equal(body.querySelectorAll(".scheduled-run-status").length, 5);
+  assert.equal(body.querySelectorAll(".scheduled-runs-list").length, 0);
+  assert.equal(body.querySelectorAll(".scheduled-run-row").length, 0);
+  assert.equal(body.querySelectorAll(".scheduled-run-status").length, 0);
+  assert.equal(h.calls.some(c => c.path.includes("/runs")), false);
 });

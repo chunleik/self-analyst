@@ -32,8 +32,8 @@ Rust UIAutomation（临时树） ──┼─> TitleCapture ─> 内容事件 v2
 | `self-analyst-events` | 嵌入式事件服务、SQLite 事件存储、内容事件策略和迁移 |
 | `self-analyst-content` | 前台窗口查询、UIA 临时读取、标题候选提取和 heartbeat |
 | `self-analyst-file` | 文件监控及文件名、路径、大小、创建/修改时间等元数据；除解析 `.gitignore` 过滤规则外禁止读取正文 |
-| `self-analyst-wiki` | 按小时、半天、日、周、双周和月聚合标题事实，维护摘要、生成账本与派生索引 |
-| `self-analyst-ontology` | 本地知识实体、关系、纠错与来源投影 |
+| `self-analyst-wiki` | 按半天、日、周和月聚合标题事实（`HALF_DAY` 为直读合并事件的叶子层），维护摘要、生成账本与派生索引；已退役 `HOUR` / `BIWEEK` |
+| `self-analyst-ontology` | 本地知识实体、关系、纠错、暂留、离线高置信度确认与 `DAY` 级来源投影 |
 | `self-analyst-app` | 生命周期、配置、Agent、桌面 REST/SSE 与静态 UI |
 | `self-analyst-mail` | 固定邮箱预设、有界 IMAP 读取、草稿和受批准的 SMTP |
 | `self-analyst-axsidecar` | OS 无障碍树查询协议；失败返回空，不负责持久化 |
@@ -236,6 +236,22 @@ API Key 温度或输出 token 上限。`store: false` 不构成对服务端全�
 模型草稿。Embedding 仍由独立 `embedding.*` API Key 客户端处理，可按既有规则继承 `llm.api-key`，
 绝不继承 OAuth 令牌，不因切换 provider 自动启用或热更新；文件采集和标题事实边界保持不变。
 
+### 本地 CLI 模型提供方
+
+`llm.provider` 支持 `api-key`、`chatgpt` 与 `cli` 三种活动连接，切换时各自独立保留配置与凭据。`com.selfanalyst.llm.cli`
+位于现有 `self-analyst-app` 模块内，通过 `CliChatModel`（实现 `io.agentscope.core.model.Model`）将受控本地 CLI
+统一接入既有 `ReActAgent`、`PlainTask`、`LlmRuntimeManager` 租约、`UsageMeter` 与 `MailGuardedModel` 链路，不维护第二套
+Agent 编排引擎。首期内置强类型驱动 `codex`、`antigravity`（`agy`）与 `claude`，并在 `CliDriver` SPI 中预留长驻流扩展边界。
+
+`CliExecutableResolver` 拒绝通用 shell、相对路径、UNC 路径和未受控脚本，通过 `ProcessBuilder` 参数数组直启原生二进制，并在
+Windows 上对已知 npm `.cmd` shim 仅做同包 `node_modules` 内的只读解包（拉起同包 `.exe` 或原生 `node.exe` + `.js`）。
+`CliProcessRunner` 每次在 `{memory.dir}/cli-sandbox/run-*` 独立空目录执行，经 UTF-8 `stdin` 传递大 Prompt，剔除 `LLM_API_KEY`、
+`EMBEDDING_API_KEY` 及 `SELFANALYST_*` 变量，按 `llm.proxy` 注入或清除子进程代理变量，限制单行 2 MiB / 总输出 32 MiB /
+stderr 64 KiB，并在取消、超时（对话 120 秒、plain 上限 5 分钟）或关闭时递归终止后代进程树。带工具对话通过带随机 nonce 边界的
+`CliToolProtocol` 保持本地工具执行与权限审批完全留在 Java 进程内；邮箱出口 `ModelRecipient` 使用稳定 `cli://<backend>` 标识，
+Wiki 检查点指纹基于 `cli:<backend>:<model>` 生成且不含本地路径或凭据；`/desktop/llm-settings/cli/{status,models,test}`
+提供受认证的本地安装检测、模型发现与最小生成测试。
+
 ## 7. 发布结构
 
 ```text
@@ -310,13 +326,13 @@ Node、Java、Rust、可视检查及 Windows 发布检查应分别记录结果�
 
 `self-analyst-ontology` 提供类型化实体、关系白名单、用户决定、SQLite 持久化和有界查询。`ontology.db`
 以独立记录保存用户实体/别名/合并/纠错和可替换来源投影，事务写入并拒绝未知版本与损坏格式。
-`OntologySources` 在 app 内通过 Wiki 独立只读连接与受控记忆快照构建当前来源，不依赖 LLM、embedding
-或文件正文。查询前刷新来源，来源失效不再返回旧正文。细粒度优先与来源处理上限均返回覆盖说明。
+`OntologySources` 在 app 内通过 Wiki 独立只读连接（仅投影当前口径 `DAY` 级已完成条目）与受控记忆快照构建当前来源，不依赖 LLM、embedding
+或文件正文。查询前刷新来源，来源失效不再返回旧正文。来源处理上限返回覆盖说明。
 
-DesktopServer 创建本体服务，注册 `/desktop/ontology` 的受认证 API 和 Agent 只读工具；当前 toolkit
+DesktopServer 创建本体服务，注册 `/desktop/ontology` 的受认证 API（含离线高置信度推断预览/批量确认、暂留与一键恢复、手动按规则批量预整理）和 Agent 只读工具；当前 toolkit
 与后续模型模板同步注册。AppSession 在关闭来源存储前关闭本体，初始化失败只禁用本体。桌面知识页
-提供项目/主题管理、关系纠错、证据查看和重建。活动周期不得当作任务持续时间或相加为项目耗时。
-本体用户决定属于备份内容，重建不能通过删除整个数据库实现。详见[个人知识指南](personal-ontology.md)。
+以单栏内联「AI 智能整理」承载预聚类会话澄清、全量历史扇出预览、暂留管理、离线高置信度确认及规则批量预整理。活动周期不得当作任务持续时间或相加为项目耗时。
+本体用户决定（含折叠与暂留）属于备份内容，重建不能通过删除整个数据库实现。详见[个人知识指南](personal-ontology.md)。
 
 ## 11. MCP 与进程内邮箱
 
@@ -354,6 +370,6 @@ DesktopServer 创建本体服务，注册 `/desktop/ontology` 的受认证 API �
 
 `self-analyst-app` 的 `com.selfanalyst.scheduler` 提供独立于人工待办清单 `TaskStore` 的受管定时任务能力。任务定义、会话变更提案与运行账本持久化于独立的 `{memoryDir}/scheduled-tasks.db`（WAL、`synchronous=FULL`、外键、schema 版本 2，支持从 v1 无损增量迁移），包含任务总数、变更提案总数、字段长度、预授权工具数与单任务最近 100 条运行历史裁剪上限，并通过 `(task_id, scheduled_for)` 唯一索引保证重启幂等防重。
 
-Agent 通过 `ScheduledTaskTools` 暴露 `propose_scheduled_task`（新建 `DRAFT` 草稿）、`propose_scheduled_task_update`（修改/暂停/恢复 `UPDATE` 提案）、`propose_scheduled_task_delete`（删除 `DELETE` 提案）、`run_scheduled_task`（在受管会话中触发已确认任务的 `MANUAL` 立即运行）与只读 `list_scheduled_tasks`（含最近运行摘要）；归属由运行上下文注入，含邮箱来源的会话由 `MailNativeToolGuard` 拒绝全部提案工具与 `run_scheduled_task`，定时运行本身也不暴露任何提案或手动触发工具。所有新建、修改与删除提案均须在受管桌面 UI 的会话内确认卡片（兼容增强消息面与原生 fallback）中经用户显式确认后才生效。会话页右侧上下文面板展示全部定时任务摘要（名称、状态、触发规则与下次运行时间）并提供「查看」按钮以打开纯只读详情与最近运行历史弹窗（不渲染卡片底部操作按钮，在途运行的取消入口保留在会话运行状态横幅）。交互聊天释放应用级执行门时即时唤醒因忙碌退让的后台定时运行。调度器基于任务本地时区支持 `once`、`daily`、`weekdays`、`weekly`、`monthly` 与 5 段 `cron`，默认采用 2 小时窗口的 `catch_up_once` 有界单次补跑（可按任务切换为 `skip`）。
+Agent 通过 `ScheduledTaskTools` 暴露 `propose_scheduled_task`（新建 `DRAFT` 草稿）、`propose_scheduled_task_update`（修改/暂停/恢复 `UPDATE` 提案）、`propose_scheduled_task_delete`（删除 `DELETE` 提案）、`run_scheduled_task`（在受管会话中触发已确认任务的 `MANUAL` 立即运行）与只读 `list_scheduled_tasks`（含最近运行摘要）；归属由运行上下文注入，含邮箱来源的会话由 `MailNativeToolGuard` 拒绝全部提案工具与 `run_scheduled_task`，定时运行本身也不暴露任何提案或手动触发工具。所有新建、修改与删除提案均须在受管桌面 UI 的会话内确认卡片（兼容增强消息面与原生 fallback）中经用户显式确认后才生效。会话页右侧上下文面板展示全部定时任务摘要（名称、状态、触发规则与下次运行时间）并提供「查看」按钮以打开纯只读详情弹窗（不渲染运行历史列表与卡片底部操作按钮，在途运行的取消入口保留在会话运行状态横幅）。交互聊天释放应用级执行门时即时唤醒因忙碌退让的后台定时运行。调度器基于任务本地时区支持 `once`、`daily`、`weekdays`、`weekly`、`monthly` 与 5 段 `cron`，默认采用 2 小时窗口的 `catch_up_once` 有界单次补跑（可按任务切换为 `skip`）。
 
 定时运行复用 `SelfAnalystAgent` 应用级独占聊天门与单轮模型租约：用户交互聊天优先，门被占用时按有限宽限期退让重试，超时记为 `SKIPPED_BUSY`；同时遵守日 token 预算、模型可用性与 ChatGPT 配额暂停门，不做隐式自动重试。推理期间使用临时隔离的 `AgentState` 与受隐私策略约束的本地只读工具集，禁止写操作原生工具与邮箱读写；若任务在受管 UI 显式勾选了已批准外部 MCP 工具，则通过 `McpManager.snapshotScheduled` 绑定 `(sourceId, toolName, definitionDigest, approvedConfigRevision)` 与单次调用上限，每次调用前重验定义与配置未变更，失效即 fail closed。运行成功后将规范化触发与回复轮次原子交付到绑定会话（或新建独立会话）并同步追加到已存在的目标会话 `AgentState`，便于后续直接追问。删除绑定会话由 `ChatSessionDeletionCoordinator` 自动暂停并解绑关联任务；`AppSession.saveAndShutdown()` 在关闭 Agent 与存储前先停止调度并取消在途定时运行。

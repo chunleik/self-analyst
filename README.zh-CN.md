@@ -28,7 +28,7 @@ SelfAnalyst 在本机记录你用过的应用、窗口标题和使用时长，�
   每条消息最多 4 个文件，单个不超过 10 MiB，合计不超过 25 MiB。也可以只发文件，再在同一会话中追问。
 - **[定时任务](openspec/specs/scheduled-tasks/spec.md)**　试试“每周五下午五点总结我这周的工作”。确认计划后保持应用运行，结果会发到会话中。
   外部 MCP 工具需要按任务单独授权。无人值守时不能访问邮箱或使用写入工具。
-- **[个人知识](docs/personal-ontology.md)**　按项目或日期浏览记录，回答几个问题就能批量归类，整理结果可预览、可撤销。
+- **[个人知识](docs/personal-ontology.md)**　基于 `DAY` 级摘要在主工作区直接使用「AI 智能整理」（先预聚类再全量历史扇出），支持离线高置信度批量确认、手动按规则批量预整理及暂留项管理，整理结果可预览、可撤销。
   “知识”页签默认隐藏，可在**配置 → 高级配置**中勾选“显示知识界面”，或设置 `desktop.knowledge.enabled = true`。
 
 ## 快速开始
@@ -37,16 +37,17 @@ SelfAnalyst 在本机记录你用过的应用、窗口标题和使用时长，�
    完成安装，或解压 ZIP 后运行 `SelfAnalyst.exe`。两种包均自带 Java 运行环境。目前尚无 macOS 安装包。
 2. 打开**看板**查看逐步积累的活动记录。在**配置 → 隐私**中设置敏感应用和网站的排除规则。
    关闭窗口后应用仍会运行，完全退出请使用系统托盘菜单。
-3. 如需聊天或 AI 摘要，打开**配置 → 模型设置**，填写 **API Key**，或选择 **ChatGPT 登录**（预览）并在浏览器中授权。
-   选好模型后点击**保存并应用**。
+3. 如需聊天或 AI 摘要，打开**配置 → 模型设置**，填写 **API Key**，选择 **ChatGPT 登录**（预览）并在浏览器中授权，或选择 **CLI 模式**调用本机已登录的 Codex CLI / Antigravity CLI（`agy`）/ Claude Code CLI。
+   选好模型（CLI 模式可留空使用默认模型）后点击**保存并应用**。
 4. 在**会话**中问“今天哪件事花的时间最多？”，再追问“把它整理成一段简短的工作日志。”
 
 ChatGPT 登录取决于账户资格和模型访问权限。订阅不包含 API 额度。登录成功后，所选模型仍可能无法生成回复。
+CLI 模式复用本机已安装 CLI 的登录态与额度，每次调用在独立空沙箱目录运行并禁用 CLI 内置文件/命令工具，不读取他方凭据文件。
 可选的生成测试会消耗服务端用量。详见[模型设置指南](docs/llm-settings.md)。
 
 > **升级前请完全退出应用并[备份数据](docs/runtime-storage.md)。**
 > 两种安装方式默认都使用 `%LOCALAPPDATA%\com.selfanalyst.desktop`。
-> 旧 Wiki 数据库迁移到 schema 5 后，旧版无法打开。请保留兼容的升级前备份，以便降级。
+> 旧 Wiki 数据库迁移到 schema 6（仅保留半天/日/周/月四个活跃层级并生成 `llm-wiki.db.before-level-prune-v6.bak` 备份）后，旧版无法打开。请保留兼容的升级前备份，以便降级。
 
 ## 隐私与数据边界
 
@@ -77,11 +78,15 @@ ChatGPT 令牌保存在独立于 TOML 的文件中，仅当前用户有权访问
 | `llm.base-url` | `LLM_BASE_URL` | `https://api.openai.com/v1` |
 | `llm.model` | `LLM_MODEL` | `gpt-4o` |
 | `llm.api-key` | `OPENAI_API_KEY` | 空 |
-| `llm.provider` | — | `api-key` |
+| `llm.provider` | `LLM_PROVIDER` | `api-key` |
+| `llm.cli-backend` | `LLM_CLI_BACKEND` | `codex` |
+| `llm.cli-command` | `LLM_CLI_COMMAND` | 空 |
+| `llm.cli-model` | `LLM_CLI_MODEL` | 空 |
+| `llm.proxy` | `LLM_PROXY` | `system` |
 | `events.mode` | `EVENTS_MODE` | `embedded` |
 | `events.port` | — | `5700` |
 
-保存模型设置后，新会话和摘要任务会采用新配置。ChatGPT 单独选择账户和模型，Embedding 使用独立的 API Key 配置。
+保存模型设置后，新会话和摘要任务会采用新配置。OpenAI-compatible Base URL 支持 `/v1` 以及 Google AI Studio（`https://generativelanguage.googleapis.com/v1beta/openai`）等非 `/v1` 路径前缀。`llm.proxy` 默认自动跟随系统代理或 `HTTPS_PROXY`/`HTTP_PROXY` 环境变量，也可设为 `direct` 或 `http://host:port`，作用于 API Key、ChatGPT、CLI 子进程代理环境与 Embedding 远端请求（本机回环始终直连）。ChatGPT 单独选择账户和模型，CLI 模式单独选择内置 CLI 预设、可选绝对路径与模型（可留空默认），Embedding 始终使用独立的 API Key 配置。
 切换界面语言时，将 `app.language` 设为 `auto`（默认）、`en` 或 `zh`，然后重启应用。详见[用户配置规格](openspec/specs/user-configuration/spec.md)。
 
 ## 开发与构建

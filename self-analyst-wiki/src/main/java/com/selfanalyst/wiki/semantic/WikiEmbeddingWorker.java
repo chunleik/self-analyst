@@ -59,6 +59,13 @@ public class WikiEmbeddingWorker {
     public void start() {
         if (!running.compareAndSet(false, true)) return;
 
+        // Idempotently purge retired summary levels from the vector index
+        try {
+            index.deleteByLevels(List.of("HOUR", "BIWEEK"));
+        } catch (Exception e) {
+            log.warn("Failed to purge retired semantic docs: {}", e.getMessage());
+        }
+
         // Mark stale any documents with different model/dimensions
         try {
             store.markSemanticDocsStale(embeddingModel, embeddingDimensions);

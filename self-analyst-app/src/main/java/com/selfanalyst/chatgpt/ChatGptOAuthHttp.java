@@ -3,9 +3,11 @@ package com.selfanalyst.chatgpt;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.selfanalyst.config.ModelProxy;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Flow;
@@ -17,6 +19,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /** Bounded, redirect-free OAuth transport. Never include response bodies in exceptions. */
@@ -24,7 +27,11 @@ final class ChatGptOAuthHttp {
     static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     static final int MAX_BODY = 1024 * 1024;
-    private final HttpClient client;
+    private final HttpClient fixedClient;
+    private final Supplier<String> proxySupplier;
+    private final Object clientLock = new Object();
+    private String cachedProxy;
+    private HttpClient cachedClient;
     private final URI origin;
     private final Duration timeout;
 
@@ -34,8 +41,48 @@ final class ChatGptOAuthHttp {
         if (timeout.isNegative() || timeout.isZero() || timeout.compareTo(Duration.ofSeconds(20)) > 0) throw failure("unsafe_transport");
         this.timeout = timeout;
         if (client.followRedirects() != HttpClient.Redirect.NEVER) throw failure("unsafe_transport");
-        this.client = client;
+        this.fixedClient = client;
+        this.proxySupplier = null;
         this.origin = origin;
+    }
+
+    ChatGptOAuthHttp(Supplier<String> proxySupplier, URI origin) {
+        this(proxySupplier, origin, Duration.ofSeconds(20));
+    }
+
+    ChatGptOAuthHttp(Supplier<String> proxySupplier, URI origin, Duration timeout) {
+        if (timeout.isNegative() || timeout.isZero() || timeout.compareTo(Duration.ofSeconds(20)) > 0) throw failure("unsafe_transport");
+        this.timeout = timeout;
+        this.fixedClient = null;
+        this.proxySupplier = Objects.requireNonNull(proxySupplier);
+        this.origin = origin;
+    }
+
+    private HttpClient currentClient() {
+        if (fixedClient != null) return fixedClient;
+        String nextProxy;
+        try {
+            String raw = proxySupplier.get();
+            nextProxy = raw == null || raw.isBlank() ? ModelProxy.DEFAULT : ModelProxy.normalize(raw);
+        } catch (RuntimeException invalid) {
+            nextProxy = ModelProxy.DEFAULT;
+        }
+        HttpClient previous = null;
+        HttpClient selected;
+        synchronized (clientLock) {
+            if (cachedClient == null || !nextProxy.equals(cachedProxy)) {
+                previous = cachedClient;
+                cachedClient = HttpClient.newBuilder()
+                        .connectTimeout(Duration.ofSeconds(10))
+                        .proxy(ModelProxy.selector(nextProxy))
+                        .followRedirects(HttpClient.Redirect.NEVER)
+                        .build();
+                cachedProxy = nextProxy;
+            }
+            selected = cachedClient;
+        }
+        if (previous != null) previous.shutdown();
+        return selected;
     }
 
     URI trusted(String value) {
@@ -65,7 +112,7 @@ final class ChatGptOAuthHttp {
 
     private Result send(HttpRequest request) {
         LimitedBody body = new LimitedBody();
-        var future = client.sendAsync(request, info -> body);
+        var future = currentClient().sendAsync(request, info -> body);
         try {
             HttpResponse<byte[]> response = future.get(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
             return new Result(response.statusCode(), response.body());
@@ -82,7 +129,19 @@ final class ChatGptOAuthHttp {
         }
     }
 
-    void shutdown() { client.shutdownNow(); }
+    void shutdown() {
+        if (fixedClient != null) {
+            fixedClient.shutdownNow();
+            return;
+        }
+        HttpClient toClose;
+        synchronized (clientLock) {
+            toClose = cachedClient;
+            cachedClient = null;
+            cachedProxy = null;
+        }
+        if (toClose != null) toClose.shutdownNow();
+    }
 
     private static final class LimitedBody implements HttpResponse.BodySubscriber<byte[]> {
         private final CompletableFuture<byte[]> result = new CompletableFuture<>();

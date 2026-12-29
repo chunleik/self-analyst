@@ -59,4 +59,39 @@ class ChatGptOAuthHttpTest {
             assertTrue(Duration.ofNanos(System.nanoTime() - before).compareTo(Duration.ofSeconds(2)) < 0);
         } finally { server.stop(0); executor.shutdownNow(); }
     }
+
+    @Test void dynamicProxyRoutesRemoteOAuthAndSwitchesWithoutRestart() throws Exception {
+        AtomicInteger proxy1Hits = new AtomicInteger();
+        AtomicInteger proxy2Hits = new AtomicInteger();
+        HttpServer proxy1 = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        proxy1.createContext("/", x -> {
+            proxy1Hits.incrementAndGet();
+            byte[] body = "{\"issuer\":\"p1\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            x.sendResponseHeaders(200, body.length); x.getResponseBody().write(body); x.close();
+        });
+        HttpServer proxy2 = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        proxy2.createContext("/", x -> {
+            proxy2Hits.incrementAndGet();
+            byte[] body = "{\"issuer\":\"p2\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            x.sendResponseHeaders(200, body.length); x.getResponseBody().write(body); x.close();
+        });
+        proxy1.start(); proxy2.start();
+        var activeProxy = new java.util.concurrent.atomic.AtomicReference<>(
+                "http://127.0.0.1:" + proxy1.getAddress().getPort());
+        ChatGptOAuthHttp http = new ChatGptOAuthHttp(activeProxy::get, URI.create("http://auth.mock.invalid"));
+        try {
+            assertEquals("p1", http.get(URI.create("http://auth.mock.invalid/.well-known/openid-configuration")).path("issuer").asText());
+            assertEquals(1, proxy1Hits.get());
+            assertEquals(0, proxy2Hits.get());
+
+            activeProxy.set("http://127.0.0.1:" + proxy2.getAddress().getPort());
+            assertEquals("p2", http.get(URI.create("http://auth.mock.invalid/.well-known/openid-configuration")).path("issuer").asText());
+            assertEquals(1, proxy1Hits.get());
+            assertEquals(1, proxy2Hits.get());
+        } finally {
+            http.shutdown();
+            proxy1.stop(0);
+            proxy2.stop(0);
+        }
+    }
 }

@@ -66,7 +66,7 @@ public final class DocumentDataSources {
             if ((source.equals("raw") || source.equals("projection")) && bucket.isBlank()) throw new IllegalArgumentException("bucketId 必填");
             if ((source.equals("raw") || source.equals("projection")) && !config.eventsEmbedded()) throw new IllegalArgumentException("本地记录导出在外部事件服务模式不可用");
             String level = node.path("level").asText("");
-            if (!level.isEmpty()) WikiLevel.valueOf(level);
+            if (!level.isEmpty()) level = WikiLevel.parseActive(level).name();
             return new Query(source, bucket, start, end, timezone, List.copyOf(fields), level);
         } catch (java.io.IOException | DateTimeException e) { throw new IllegalArgumentException("导出查询或时间格式无效"); }
     }
@@ -113,7 +113,7 @@ public final class DocumentDataSources {
                 }
                 case "wiki" -> {
                     if (wiki == null) throw new IllegalArgumentException("Wiki 不可用");
-                    wiki.exportSnapshot(query.start, query.end, query.level.isBlank() ? null : WikiLevel.valueOf(query.level), DocumentRequest.MAX_ROWS, entry -> {
+                    wiki.exportSnapshot(query.start, query.end, query.level.isBlank() ? null : WikiLevel.parseActive(query.level), DocumentRequest.MAX_ROWS, entry -> {
                         var row = DocumentRequest.JSON.createObjectNode(); row.put("id", entry.id()); row.put("level", entry.level().name());
                         row.put("periodStart", entry.periodStart().toString()); row.put("periodEnd", entry.periodEnd().toString());
                         row.put("timezone", entry.timezone()); row.put("status", entry.status().name()); row.put("summary", entry.summary());

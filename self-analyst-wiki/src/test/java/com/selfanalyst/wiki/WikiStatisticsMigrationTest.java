@@ -13,11 +13,11 @@ class WikiStatisticsMigrationTest {
     private final Instant start = Instant.parse("2026-09-01T04:00:00Z");
 
     private WikiEntry entry(String id) {
-        return new WikiEntry(id, WikiLevel.HOUR, start, start.plusSeconds(3600), "UTC",
+        return new WikiEntry(id, WikiLevel.HALF_DAY, start, start.plusSeconds(8 * 3600), "UTC",
                 WikiStatus.SUMMARIZED, "retained summary", "task", List.of(),
                 new WikiEntry.WikiMetrics(60, 0, 1, List.of(), Map.of()), List.of(),
                 "test", "prompt", 0, null, null, start, start, start,
-                "old-facts", "projection", Map.of("window", new WikiEntry.SourceCoverage("complete", start, start.plusSeconds(3600), 0L)));
+                "old-facts", "projection", Map.of("window", new WikiEntry.SourceCoverage("complete", start, start.plusSeconds(8 * 3600), 0L)));
     }
 
     private Path legacyDatabase() throws Exception {
@@ -39,7 +39,7 @@ class WikiStatisticsMigrationTest {
             s.execute("INSERT INTO wiki_entries_old SELECT " + String.join(",", columns) + " FROM wiki_entries");
             s.execute("DROP TABLE wiki_entries");
             s.execute("ALTER TABLE wiki_entries_old RENAME TO wiki_entries");
-            for (String table : List.of("wiki_repair_drafts", "wiki_repair_statements", "wiki_repair_revisions", "wiki_repair_followups"))
+            for (String table : List.of("wiki_repair_drafts", "wiki_repair_statements", "wiki_repair_revisions", "wiki_repair_followups", "wiki_retired_period_keys"))
                 s.execute("DROP TABLE " + table);
             s.execute("PRAGMA user_version=3");
         }
@@ -52,8 +52,8 @@ class WikiStatisticsMigrationTest {
             assertTrue(store.query(null, null, null).isEmpty());
             assertFalse(store.isCurrentEntry("old"));
             store.upsert(entry("new"));
-            assertEquals(1, store.query(null, null, WikiLevel.HOUR).size());
-            assertEquals("new", store.query(null, null, WikiLevel.HOUR).getFirst().id());
+            assertEquals(1, store.query(null, null, WikiLevel.HALF_DAY).size());
+            assertEquals("new", store.query(null, null, WikiLevel.HALF_DAY).getFirst().id());
             store.saveHistoryBefore(start);
         }
         try (WikiStore reopened = new WikiStore(path)) {
@@ -93,7 +93,7 @@ class WikiStatisticsMigrationTest {
         Path path = legacyDatabase();
         try (WikiStore store = new WikiStore(path);
              var index = new com.selfanalyst.wiki.semantic.WikiSemanticIndex(dir.resolve("index"), 3)) {
-            index.indexDocument("old-doc", "old", "ENTRY_SUMMARY", WikiLevel.HOUR, start, start.plusSeconds(3600),
+            index.indexDocument("old-doc", "old", "ENTRY_SUMMARY", WikiLevel.HALF_DAY, start, start.plusSeconds(8 * 3600),
                     "legacy", "legacy", "legacy", "legacy", new float[]{1, 0, 0});
             var embeddings = new com.selfanalyst.wiki.semantic.EmbeddingClient() {
                 @Override public java.util.List<float[]> embed(java.util.List<String> texts) {

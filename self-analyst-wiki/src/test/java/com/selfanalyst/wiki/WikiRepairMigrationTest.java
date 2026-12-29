@@ -19,7 +19,7 @@ class WikiRepairMigrationTest {
         try (var connection = DriverManager.getConnection("jdbc:sqlite:" + path); var statement = connection.createStatement()) {
             statement.execute("DROP TRIGGER wiki_entries_revision");
             statement.execute("ALTER TABLE wiki_entries DROP COLUMN revision");
-            for (String table : List.of("wiki_repair_drafts", "wiki_repair_statements", "wiki_repair_revisions", "wiki_repair_followups"))
+            for (String table : List.of("wiki_repair_drafts", "wiki_repair_statements", "wiki_repair_revisions", "wiki_repair_followups", "wiki_retired_period_keys"))
                 statement.execute("DROP TABLE " + table);
             statement.execute("PRAGMA user_version=4");
         }
@@ -41,7 +41,7 @@ class WikiRepairMigrationTest {
             try (var row = statement.executeQuery("SELECT count(*) FROM wiki_entries")) { assertEquals(1, row.getInt(1)); }
         }
         try (var connection = DriverManager.getConnection("jdbc:sqlite:" + path); var statement = connection.createStatement();
-             var row = statement.executeQuery("PRAGMA user_version")) { assertEquals(5, row.getInt(1)); }
+             var row = statement.executeQuery("PRAGMA user_version")) { assertEquals(6, row.getInt(1)); }
     }
 
     @Test void failedMigrationRollsBackColumnTablesAndVersionWithoutTouchingBackup() throws Exception {
@@ -61,7 +61,7 @@ class WikiRepairMigrationTest {
 
     @Test void unknownFutureVersionIsRejected() throws Exception {
         Path path = version4();
-        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + path); var statement = connection.createStatement()) { statement.execute("PRAGMA user_version=6"); }
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + path); var statement = connection.createStatement()) { statement.execute("PRAGMA user_version=7"); }
         assertThrows(RuntimeException.class, () -> new WikiStore(path));
         assertFalse(Files.exists(path.resolveSibling("wiki.db.before-summary-repair-v5.bak")));
     }

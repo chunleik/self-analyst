@@ -7,7 +7,8 @@ public final class ConfigPolicy {
     private ConfigPolicy() {}
     public static final Set<String> LLM = Set.of(
             "llm.api-key", "llm.base-url", "llm.model", "llm.temperature",
-            "llm.provider", "llm.chatgpt-account", "llm.chatgpt-model");
+            "llm.provider", "llm.chatgpt-account", "llm.chatgpt-model",
+            "llm.cli-backend", "llm.cli-command", "llm.cli-model", "llm.proxy");
     public static final Set<String> PRIVACY = Set.of(
             "events.collection.excludeApps", "wiki.privacy.excludeApps", "wiki.privacy.excludeSites");
     public static final Set<String> DESKTOP_UI = Set.of("desktop.knowledge.enabled");

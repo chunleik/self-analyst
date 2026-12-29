@@ -60,11 +60,11 @@ public class SummaryTimelineAssembler {
     }
 
     private Map<String, Object> assembleSpan(SummaryWindowClassifier.Slot slot) {
-        WikiEntry parent = summarized(slot.start(), slot.end(), slot.wikiLevel());
+        WikiEntry parent = slot.wikiLevel() == null ? null : summarized(slot.start(), slot.end(), slot.wikiLevel());
         if (parent != null) {
             return fromWiki(slot, parent, "wiki", false);
         }
-        WikiLevel childLevel = childLevel(slot.wikiLevel());
+        WikiLevel childLevel = childLevel(slot);
         List<WikiEntry> children = childLevel == null
                 ? List.of()
                 : summarizedList(slot.start(), slot.end(), childLevel).stream()
@@ -77,8 +77,9 @@ public class SummaryTimelineAssembler {
         return fromLocal(slot, "local");
     }
 
-    private WikiLevel childLevel(WikiLevel parent) {
-        if (parent == WikiLevel.WEEK || parent == WikiLevel.BIWEEK || parent == WikiLevel.MONTH) {
+    private WikiLevel childLevel(SummaryWindowClassifier.Slot slot) {
+        WikiLevel parent = slot.wikiLevel();
+        if (parent == WikiLevel.WEEK || parent == WikiLevel.MONTH || (slot.span() && parent == null)) {
             return WikiLevel.DAY;
         }
         return null;

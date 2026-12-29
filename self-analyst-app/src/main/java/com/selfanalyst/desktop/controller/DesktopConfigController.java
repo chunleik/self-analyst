@@ -5,6 +5,7 @@ import com.selfanalyst.config.ConfigApplicationService;
 import com.selfanalyst.config.ConfigPolicy;
 import com.selfanalyst.config.ConfigResolver;
 import com.selfanalyst.config.DeprecatedKeys;
+import com.selfanalyst.config.ModelProxy;
 import com.selfanalyst.config.RawConfigValidator;
 import com.selfanalyst.config.RemovedEventConfig;
 import com.selfanalyst.config.SupportedKeys;
@@ -225,7 +226,11 @@ public class DesktopConfigController {
                     "apiKey", "api-key",
                     "baseUrl", "base-url",
                     "model", "model",
-                    "temperature", "temperature");
+                    "temperature", "temperature",
+                    "cliBackend", "cli-backend",
+                    "cliCommand", "cli-command",
+                    "cliModel", "cli-model",
+                    "proxy", "proxy");
             case "events" -> mapKey(rawKey, prefix,
                     "mode", "mode",
                     "port", "port",
@@ -504,9 +509,20 @@ public class DesktopConfigController {
                     ctx.json(connectionError(ctx, "error.llmNotConfigured", Map.of()));
                     return;
                 }
-                var catalog = new com.selfanalyst.chatgpt.ChatGptModelCatalog().fetch(
+                var catalog = new com.selfanalyst.chatgpt.ChatGptModelCatalog(
+                        ModelProxy.selector(effective.llmProxy())).fetch(
                         () -> chatGptSessions.accessToken(effective.llmChatgptAccount()));
                 ctx.json(Map.of("ok", catalog.ok(), "model", effective.llmChatgptModel(), "code", catalog.code()));
+                return;
+            }
+            if ("cli".equals(effective.llmProvider())) {
+                var cliProbe = new com.selfanalyst.llm.cli.CliProbeService(config.memoryDir().resolve("cli-sandbox"));
+                var result = cliProbe.test(
+                        com.selfanalyst.llm.cli.CliBackend.parse(effective.llmCliBackend()),
+                        effective.llmCliCommand(), effective.llmCliModel(), effective.llmProxy());
+                ctx.json(Map.of("ok", Boolean.TRUE.equals(result.get("ok")),
+                        "model", effective.llmCliModel(),
+                        "code", String.valueOf(result.get("code"))));
                 return;
             }
             String userProvidedKey = body.containsKey("text") ? null : stringOr(body.get("apiKey"), null);
@@ -530,17 +546,21 @@ public class DesktopConfigController {
 
             // Call /models endpoint to verify connectivity
             String url = baseUrl.endsWith("/") ? baseUrl + "models" : baseUrl + "/models";
-            HttpClient client = HttpClient.newBuilder()
+            HttpResponse<String> resp;
+            try (HttpClient client = HttpClient.newBuilder()
                     .connectTimeout(Duration.ofSeconds(10))
-                    .build();
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .timeout(Duration.ofSeconds(10))
-                    .header("Authorization", "Bearer " + apiKey)
-                    .GET()
-                    .build();
+                    .proxy(ModelProxy.selector(effective.llmProxy()))
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .build()) {
+                HttpRequest req = HttpRequest.newBuilder()
+                        .uri(URI.create(url))
+                        .timeout(Duration.ofSeconds(10))
+                        .header("Authorization", "Bearer " + apiKey)
+                        .GET()
+                        .build();
 
-            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+                resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            }
             if (resp.statusCode() == 200) {
                 ctx.json(Map.of("ok", true, "model", model));
             } else {
@@ -590,10 +610,6 @@ public class DesktopConfigController {
 
             // Test by sending a single embedding request with a simple text
             String url = baseUrl.endsWith("/") ? baseUrl + "embeddings" : baseUrl + "/embeddings";
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(10))
-                    .build();
-
             Map<String, Object> reqBody = new LinkedHashMap<>();
             reqBody.put("model", model);
             reqBody.put("input", "test");
@@ -602,15 +618,22 @@ public class DesktopConfigController {
             }
 
             String reqJson = MAPPER.writeValueAsString(reqBody);
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .timeout(Duration.ofSeconds(10))
-                    .header("Authorization", "Bearer " + apiKey)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(reqJson))
-                    .build();
+            HttpResponse<String> resp;
+            try (HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(10))
+                    .proxy(ModelProxy.selector(effective.llmProxy()))
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .build()) {
+                HttpRequest req = HttpRequest.newBuilder()
+                        .uri(URI.create(url))
+                        .timeout(Duration.ofSeconds(10))
+                        .header("Authorization", "Bearer " + apiKey)
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(reqJson))
+                        .build();
 
-            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+                resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            }
             if (resp.statusCode() == 200) {
                 ctx.json(Map.of("ok", true, "model", model));
             } else {
@@ -638,7 +661,11 @@ public class DesktopConfigController {
         // 兼容缺省参数沿用已保存配置；显式空值必须保留。
         Properties user = userStore.loadUser();
         flat.forEach(user::setProperty);
-        return configuration.resolve(user).config();
+        try {
+            return configuration.resolve(user).config();
+        } catch (IllegalArgumentException invalid) {
+            throw new TomlValidationException(List.of("配置语义无效，请检查模型参数与代理设置"));
+        }
     }
 
     // ── Section builders ─────────────────────────────────────────
@@ -649,6 +676,10 @@ public class DesktopConfigController {
         m.put("provider", field("provider", eff.getProperty("llm.provider", "api-key")));
         m.put("chatgpt-account", field("chatgpt-account", eff.getProperty("llm.chatgpt-account", "")));
         m.put("chatgpt-model", field("chatgpt-model", eff.getProperty("llm.chatgpt-model", "")));
+        m.put("cli-backend", field("cli-backend", eff.getProperty("llm.cli-backend", com.selfanalyst.llm.cli.CliBackend.DEFAULT_ID)));
+        m.put("cli-command", field("cli-command", eff.getProperty("llm.cli-command", "")));
+        m.put("cli-model", field("cli-model", eff.getProperty("llm.cli-model", "")));
+        m.put("proxy", field("proxy", eff.getProperty("llm.proxy", ModelProxy.DEFAULT)));
         String rawKey = eff.getProperty("llm.api-key", "");
         m.put("apiKey", field("apiKey", isPlaceholder(rawKey) ? "" : rawKey, true));
         m.put("baseUrl", field("baseUrl", eff.getProperty("llm.base-url", "https://api.openai.com/v1")));

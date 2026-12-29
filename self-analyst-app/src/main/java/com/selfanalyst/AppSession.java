@@ -144,12 +144,18 @@ public class AppSession implements AutoCloseable {
                 try {
                     wikiSemanticIndex = new WikiSemanticIndex(config.wikiSemanticIndexDir(),
                             config.embeddingDimensions());
+                    try {
+                        wikiSemanticIndex.deleteByLevels(List.of("HOUR", "BIWEEK"));
+                    } catch (Exception cleanupError) {
+                        log.warn("清理退役语义索引文档失败: {}", cleanupError.getMessage());
+                    }
                     if (config.embeddingApiKey() != null && !config.embeddingApiKey().isBlank()) {
+                        var appConfig = userConfigStore.application(config);
                         embeddingClient = new OpenAiCompatibleEmbeddingClient(
                                 config.embeddingBaseUrl(), config.embeddingApiKey(),
                                 config.embeddingModel(), config.embeddingDimensions(),
                                 Duration.ofSeconds(30), config.embeddingSendEncodingFormat(),
-                                usageMeter);
+                                usageMeter, appConfig::currentProxy, com.selfanalyst.config.ModelProxy::selector);
                         log.info("Embedding client 已初始化 (model={})", config.embeddingModel());
                     }
                 } catch (Exception e) {
@@ -235,6 +241,7 @@ public class AppSession implements AutoCloseable {
                     && contentPersistenceReady && eventServer.projectionReady()) {
                 try {
                     wikiGenerationStore = new WikiGenerationStore(config.memoryDir().resolve("wiki-generation.db"));
+                    drainRetiredGenerationPeriods(wikiStore, wikiGenerationStore, config.memoryDir());
                     WikiFactBuilder factBuilder = new WikiFactBuilder(
                             eventServer.eventStore(), config.wikiPromptMaxContentChars(), () -> 0L,
                             privacyRuntime.modelPolicy());
@@ -270,7 +277,10 @@ public class AppSession implements AutoCloseable {
                 }
             }
 
-            // Wiki summary buckets (feeds hourly/halfday/daily axes in AW timeline)
+            // Wiki summary buckets (feeds halfday/daily axes in AW timeline)
+            if (wikiStore != null) {
+                drainRetiredGenerationPeriods(wikiStore, wikiGenerationStore, config.memoryDir());
+            }
             if (wikiStore != null && eventServer != null && eventServer.projectionReady()) {
                 try {
                     wikiSummaryWatcher = new WikiSummaryWatcher(wikiStore,
@@ -581,6 +591,30 @@ public class AppSession implements AutoCloseable {
         }
         if (eventServer != null) {
             eventServer.stop();
+        }
+    }
+
+    /** Idempotently purges retired HOUR/BIWEEK periods from wiki-generation.db and clears pending keys. */
+    static void drainRetiredGenerationPeriods(WikiStore wikiStore, WikiGenerationStore existingStore, Path memoryDir) {
+        try {
+            List<String> retired = wikiStore.retiredPeriodKeys();
+            if (retired.isEmpty()) return;
+            if (existingStore != null) {
+                existingStore.purgePeriods(retired);
+                wikiStore.clearRetiredPeriodKeys();
+                log.info("已清理 {} 个退役 Wiki 周期的生成记录", retired.size());
+                return;
+            }
+            Path genDb = memoryDir.resolve("wiki-generation.db");
+            if (java.nio.file.Files.exists(genDb)) {
+                try (WikiGenerationStore temp = new WikiGenerationStore(genDb)) {
+                    temp.purgePeriods(retired);
+                }
+            }
+            wikiStore.clearRetiredPeriodKeys();
+            log.info("已清理 {} 个退役 Wiki 周期的待处理记录", retired.size());
+        } catch (Exception e) {
+            log.warn("清理退役 Wiki 周期生成记录失败（下次启动将重试）: {}", e.getMessage());
         }
     }
 

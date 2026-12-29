@@ -13,6 +13,7 @@ import com.selfanalyst.wiki.usage.LlmUnavailableException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -22,12 +23,15 @@ import static com.selfanalyst.ontology.Ontology.*;
 
 /**
  * Orchestrates bounded, privacy-safe conversational clarification sessions over PlainTask.
- * The model only proposes questions, follow-up explanations, and drafts; all mutations require explicit user confirmation.
+ * Pending activities are deterministically pre-clustered before calling the model and fanned out
+ * to all matching historical records when building proposals; all mutations require explicit user confirmation.
  */
 public final class OntologyClarificationService {
     private static final Logger log = LoggerFactory.getLogger(OntologyClarificationService.class);
     private static final int MAX_SESSIONS = 8;
-    private static final int MAX_PENDING_ACTIVITIES = 30;
+    private static final int MAX_CLUSTERS = 30;
+    private static final int MAX_PREVIEW_SAMPLES = 12;
+    private static final int MAX_CLUSTER_APPS = 4;
     private static final int MAX_PROMPT_PROJECTS = 30;
     private static final int MAX_PROMPT_MEMORY_PROJECTS = 20;
     private static final int MAX_MEMORY_PROJECT_NAME_CHARS = 60;
@@ -85,35 +89,66 @@ public final class OntologyClarificationService {
     public record ActivitySnippet(String id, String title, Instant start, Instant end, List<String> apps) {}
     public record FollowUpView(String userText, String assistantReply) {}
     public record QuestionView(String id, String category, String inferredProject, String prompt,
-                               List<ActivitySnippet> activities, List<OptionView> options,
-                               List<FollowUpView> followUps) {}
+                               List<ActivitySnippet> activities, int totalActivityCount,
+                               List<OptionView> options, List<FollowUpView> followUps) {
+        public QuestionView(String id, String category, String inferredProject, String prompt,
+                            List<ActivitySnippet> activities, List<OptionView> options,
+                            List<FollowUpView> followUps) {
+            this(id, category, inferredProject, prompt, activities,
+                    activities == null ? 0 : activities.size(), options, followUps);
+        }
+    }
     public record AnswerView(String questionId, String optionKey, String label, String freeText) {}
-    public record ProposalProjectGroup(String projectId, String projectName, boolean isNew, List<ActivitySnippet> activities) {}
+    public record ProposalProjectGroup(String projectId, String projectName, boolean isNew,
+                                       List<ActivitySnippet> activities, int totalCount, int aliasMatchedCount) {
+        public ProposalProjectGroup(String projectId, String projectName, boolean isNew,
+                                    List<ActivitySnippet> activities) {
+            this(projectId, projectName, isNew, activities,
+                    activities == null ? 0 : activities.size(), 0);
+        }
+    }
     public record ProposalView(List<NewProjectSpec> newProjects, List<ProposalProjectGroup> projectGroups,
-                               List<ActivitySnippet> dismissedActivities, List<AliasAddition> aliasAdditions,
-                               List<String> newPreferences, int totalActivities) {}
+                               List<ActivitySnippet> dismissedActivities, List<ActivitySnippet> deferredActivities,
+                               List<AliasAddition> aliasAdditions, List<String> newPreferences,
+                               int totalActivities, int dismissedCount, int deferredCount,
+                               int aliasMatchedCount, List<String> matchedRules) {
+        public ProposalView(List<NewProjectSpec> newProjects, List<ProposalProjectGroup> projectGroups,
+                            List<ActivitySnippet> dismissedActivities, List<AliasAddition> aliasAdditions,
+                            List<String> newPreferences, int totalActivities) {
+            this(newProjects, projectGroups, dismissedActivities, List.of(), aliasAdditions, newPreferences,
+                    totalActivities, dismissedActivities == null ? 0 : dismissedActivities.size(), 0, 0, List.of());
+        }
+    }
     public record SessionView(String sessionId, int stepIndex, int totalQuestions, int pendingCount,
                               List<QuestionView> questions, List<AnswerView> answers, ProposalView proposal) {}
 
+    private record ActivityCluster(
+            String key,
+            String representativeTitle,
+            String sampleSummary,
+            Instant earliestStart,
+            Instant latestStart,
+            List<String> apps,
+            String status,
+            String inferredProjectId,
+            List<String> candidateProjectIds,
+            List<String> memberIds) {}
+
     private record InternalQuestion(String id, String category, String inferredProject, String prompt,
                                     List<String> activityIds, List<OptionView> options) {}
-    private record PreAssigned(String activityId, String projectId) {}
+    private record PreAssigned(List<String> activityIds, String projectId) {}
     private record PreparedProposal(ProposalView view, BatchPlan plan) {}
     private record FreeTextDecision(String intent, String reply, String answerSummary) {}
 
     private record IdIndex(
-            Map<String, String> activityAliasToId,
-            Map<String, String> activityIdToAlias,
+            Map<String, List<String>> clusterAliasToIds,
             Map<String, String> projectAliasToId,
             Map<String, String> projectIdToAlias) {
-        static IdIndex create(List<WorkspaceActivity> pending, List<WorkspaceProject> promptProjects) {
-            Map<String, String> aAliasToId = new LinkedHashMap<>();
-            Map<String, String> aIdToAlias = new LinkedHashMap<>();
-            for (int i = 0; i < pending.size(); i++) {
-                String alias = "A" + (i + 1);
-                String realId = pending.get(i).id();
-                aAliasToId.put(alias, realId);
-                aIdToAlias.put(realId, alias);
+        static IdIndex create(List<ActivityCluster> clusters, List<WorkspaceProject> promptProjects) {
+            Map<String, List<String>> cAliasToIds = new LinkedHashMap<>();
+            for (int i = 0; i < clusters.size(); i++) {
+                ActivityCluster cluster = clusters.get(i);
+                cAliasToIds.put("C" + (i + 1), cluster.memberIds());
             }
             Map<String, String> pAliasToId = new LinkedHashMap<>();
             Map<String, String> pIdToAlias = new LinkedHashMap<>();
@@ -123,17 +158,21 @@ public final class OntologyClarificationService {
                 pAliasToId.put(alias, realId);
                 pIdToAlias.put(realId, alias);
             }
-            return new IdIndex(Map.copyOf(aAliasToId), Map.copyOf(aIdToAlias),
-                    Map.copyOf(pAliasToId), Map.copyOf(pIdToAlias));
+            return new IdIndex(Map.copyOf(cAliasToIds), Map.copyOf(pAliasToId), Map.copyOf(pIdToAlias));
         }
 
-        String resolveActivity(String rawId, Set<String> validRealIds) {
-            if (validRealIds.contains(rawId)) return rawId;
-            String mapped = activityAliasToId.get(rawId);
-            return mapped != null && validRealIds.contains(mapped) ? mapped : null;
+        List<String> resolveActivities(String rawId, Set<String> validRealIds) {
+            if (rawId == null || rawId.isEmpty()) return List.of();
+            if (validRealIds.contains(rawId)) return List.of(rawId);
+            List<String> mapped = clusterAliasToIds.get(rawId);
+            if (mapped != null) {
+                return mapped.stream().filter(validRealIds::contains).toList();
+            }
+            return List.of();
         }
 
         String resolveProject(String rawId, Set<String> newProjectKeys, Set<String> validRealIds) {
+            if (rawId == null || rawId.isEmpty()) return null;
             if (newProjectKeys.contains(rawId) || validRealIds.contains(rawId)) return rawId;
             String mapped = projectAliasToId.get(rawId);
             return mapped != null && validRealIds.contains(mapped) ? mapped : null;
@@ -144,7 +183,9 @@ public final class OntologyClarificationService {
         final String id;
         final Instant createdAt;
         Instant lastTouched;
-        final Map<String, WorkspaceActivity> pendingById;
+        final Map<String, WorkspaceActivity> allPendingById;
+        final List<ActivityCluster> clusters;
+        final Map<String, List<String>> clusterAliasByFirstId;
         final Map<String, WorkspaceProject> projectsById;
         final List<WorkspaceProject> promptProjects;
         final Map<String, List<String>> projectSampleActivities;
@@ -156,15 +197,23 @@ public final class OntologyClarificationService {
         final List<AnswerView> answers = new ArrayList<>();
         PreparedProposal proposal;
 
-        Session(String id, Instant now, Map<String, WorkspaceActivity> pendingById,
-                Map<String, WorkspaceProject> projectsById, List<WorkspaceProject> promptProjects,
-                Map<String, List<String>> projectSampleActivities, IdIndex idIndex,
-                List<PreferenceRule> preferences, List<InternalQuestion> questions,
+        Session(String id, Instant now, Map<String, WorkspaceActivity> allPendingById,
+                List<ActivityCluster> clusters, Map<String, WorkspaceProject> projectsById,
+                List<WorkspaceProject> promptProjects, Map<String, List<String>> projectSampleActivities,
+                IdIndex idIndex, List<PreferenceRule> preferences, List<InternalQuestion> questions,
                 List<PreAssigned> preAssigned) {
             this.id = id;
             this.createdAt = now;
             this.lastTouched = now;
-            this.pendingById = pendingById;
+            this.allPendingById = allPendingById;
+            this.clusters = clusters;
+            Map<String, List<String>> reverse = new HashMap<>();
+            idIndex.clusterAliasToIds().forEach((alias, ids) -> {
+                for (String mid : ids) {
+                    reverse.computeIfAbsent(mid, k -> new ArrayList<>()).add(alias);
+                }
+            });
+            this.clusterAliasByFirstId = reverse;
             this.projectsById = projectsById;
             this.promptProjects = promptProjects;
             this.projectSampleActivities = projectSampleActivities;
@@ -203,38 +252,72 @@ public final class OntologyClarificationService {
     public SessionView start() {
         requireCompleterAvailable();
         WorkspaceView ws = ontology.workspace();
-        List<WorkspaceActivity> pending = ws.activities().stream()
-                .filter(a -> !a.dismissed() && !"confirmed".equals(a.status()))
-                .limit(MAX_PENDING_ACTIVITIES)
+        List<WorkspaceActivity> allPending = ws.activities().stream()
+                .filter(a -> !a.dismissed() && !a.deferred() && !"confirmed".equals(a.status()))
                 .toList();
-        if (pending.isEmpty()) {
+        if (allPending.isEmpty()) {
             return new SessionView(null, 0, 0, 0, List.of(), List.of(), null);
         }
 
-        Map<String, WorkspaceActivity> pendingById = new LinkedHashMap<>();
-        pending.forEach(a -> pendingById.put(a.id(), a));
+        Map<String, WorkspaceActivity> allPendingById = new LinkedHashMap<>();
+        allPending.forEach(a -> allPendingById.put(a.id(), a));
+        List<ActivityCluster> clusters = clusterPendingActivities(allPending);
         Map<String, WorkspaceProject> projectsById = new LinkedHashMap<>();
         ws.projects().forEach(p -> projectsById.put(p.id(), p));
         List<WorkspaceProject> promptProjects = selectPromptProjects(ws.projects());
         Map<String, List<String>> projectSamples = collectProjectSampleActivities(ws.activities());
-        IdIndex idIndex = IdIndex.create(pending, promptProjects);
+        IdIndex idIndex = IdIndex.create(clusters, promptProjects);
 
-        String basePrompt = buildStartPrompt(pending, promptProjects, projectSamples, idIndex, ws.preferences());
+        String basePrompt = buildStartPrompt(clusters, promptProjects, projectSamples, idIndex, ws.preferences());
         StartParseResult parsed = callWithOneRetry("start", basePrompt,
-                raw -> parseStartResponse(raw, pendingById.keySet(), projectsById, idIndex));
+                raw -> parseStartResponse(raw, allPendingById.keySet(), projectsById, idIndex));
 
         Instant now = clock.instant();
         String sessionId = "clarify:" + UUID.randomUUID();
-        Session session = new Session(sessionId, now, pendingById, projectsById, promptProjects,
+        Session session = new Session(sessionId, now, allPendingById, clusters, projectsById, promptProjects,
                 projectSamples, idIndex, ws.preferences(), parsed.questions, parsed.preAssigned);
-        synchronized (sessions) {
-            evictExpiredLocked(now);
-            while (sessions.size() >= MAX_SESSIONS) {
-                String oldest = sessions.keySet().iterator().next();
-                sessions.remove(oldest);
-            }
-            sessions.put(sessionId, session);
+        registerSession(sessionId, session, now);
+        return toView(session);
+    }
+
+    /** Manually previews batch application of saved natural-language preference rules without mutating local data. */
+    public SessionView applyPreferences() {
+        requireCompleterAvailable();
+        WorkspaceView ws = ontology.workspace();
+        List<PreferenceRule> preferences = ws.preferences();
+        if (preferences == null || preferences.isEmpty()) {
+            throw new ClarificationException(400, "ontology.clarify.noPreferences", "No saved preference rules");
         }
+        List<WorkspaceActivity> allPending = ws.activities().stream()
+                .filter(a -> !a.dismissed() && !a.deferred() && !"confirmed".equals(a.status()))
+                .toList();
+        if (allPending.isEmpty()) {
+            return new SessionView(null, 0, 0, 0, List.of(), List.of(), null);
+        }
+
+        Map<String, WorkspaceActivity> allPendingById = new LinkedHashMap<>();
+        allPending.forEach(a -> allPendingById.put(a.id(), a));
+        List<ActivityCluster> clusters = clusterPendingActivities(allPending);
+        Map<String, WorkspaceProject> projectsById = new LinkedHashMap<>();
+        ws.projects().forEach(p -> projectsById.put(p.id(), p));
+        List<WorkspaceProject> promptProjects = selectPromptProjects(ws.projects());
+        Map<String, List<String>> projectSamples = collectProjectSampleActivities(ws.activities());
+        IdIndex idIndex = IdIndex.create(clusters, promptProjects);
+
+        Instant now = clock.instant();
+        String sessionId = "rules:" + UUID.randomUUID();
+        Session session = new Session(sessionId, now, allPendingById, clusters, projectsById, promptProjects,
+                projectSamples, idIndex, preferences, List.of(), List.of());
+
+        String prompt = buildApplyRulesPrompt(session);
+        PreparedProposal prepared = callWithOneRetry("apply-rules", prompt,
+                raw -> parseProposalResponse(raw, session, false));
+
+        if (prepared.view().totalActivities() == 0) {
+            return new SessionView(null, 0, 0, allPending.size(), List.of(), List.of(), prepared.view());
+        }
+        session.proposal = prepared;
+        registerSession(sessionId, session, now);
         return toView(session);
     }
 
@@ -313,7 +396,8 @@ public final class OntologyClarificationService {
         synchronized (session) {
             proposalPrompt = buildProposalPrompt(session);
         }
-        PreparedProposal prepared = callWithOneRetry("proposal", proposalPrompt, raw -> parseProposalResponse(raw, session));
+        PreparedProposal prepared = callWithOneRetry("proposal", proposalPrompt,
+                raw -> parseProposalResponse(raw, session, true));
         synchronized (session) {
             session.proposal = prepared;
             session.lastTouched = clock.instant();
@@ -347,6 +431,17 @@ public final class OntologyClarificationService {
         }
     }
 
+    private void registerSession(String sessionId, Session session, Instant now) {
+        synchronized (sessions) {
+            evictExpiredLocked(now);
+            while (sessions.size() >= MAX_SESSIONS) {
+                String oldest = sessions.keySet().iterator().next();
+                sessions.remove(oldest);
+            }
+            sessions.put(sessionId, session);
+        }
+    }
+
     private void requireCompleterAvailable() {
         if (completer == null) {
             throw new ClarificationException(503, "ontology.clarify.llmUnavailable", "LLM is not configured");
@@ -371,6 +466,66 @@ public final class OntologyClarificationService {
 
     private void evictExpiredLocked(Instant now) {
         sessions.entrySet().removeIf(e -> Duration.between(e.getValue().lastTouched, now).compareTo(SESSION_TTL) > 0);
+    }
+
+    /** Deterministically clusters pending activities by normalized title and inferred project id. */
+    private static List<ActivityCluster> clusterPendingActivities(List<WorkspaceActivity> allPending) {
+        Map<String, List<WorkspaceActivity>> buckets = new LinkedHashMap<>();
+        for (WorkspaceActivity a : allPending) {
+            String normTitle = normalize(a.title());
+            String inferredPid = ("inferred".equals(a.status()) && a.projectId() != null) ? a.projectId() : "";
+            String key = normTitle + "\n" + inferredPid;
+            buckets.computeIfAbsent(key, k -> new ArrayList<>()).add(a);
+        }
+        List<ActivityCluster> clusters = new ArrayList<>(buckets.size());
+        for (var entry : buckets.entrySet()) {
+            List<WorkspaceActivity> members = entry.getValue();
+            WorkspaceActivity rep = members.getFirst();
+            Instant earliest = null;
+            Instant latest = null;
+            Map<String, Integer> appCounts = new LinkedHashMap<>();
+            String summary = "";
+            Set<String> candidates = new LinkedHashSet<>();
+            List<String> memberIds = new ArrayList<>(members.size());
+            for (WorkspaceActivity m : members) {
+                memberIds.add(m.id());
+                if (m.start() != null) {
+                    if (earliest == null || m.start().isBefore(earliest)) earliest = m.start();
+                    if (latest == null || m.start().isAfter(latest)) latest = m.start();
+                }
+                if (m.apps() != null) {
+                    for (String app : m.apps()) {
+                        if (app != null && !app.isBlank()) appCounts.merge(app, 1, Integer::sum);
+                    }
+                }
+                if (summary.isEmpty() && m.description() != null && !m.description().isBlank()) {
+                    summary = clip(m.description(), 100);
+                }
+                if (m.candidateProjectIds() != null) candidates.addAll(m.candidateProjectIds());
+            }
+            List<String> topApps = appCounts.entrySet().stream()
+                    .sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                    .limit(MAX_CLUSTER_APPS)
+                    .map(Map.Entry::getKey)
+                    .toList();
+            String inferredPid = ("inferred".equals(rep.status()) && rep.projectId() != null) ? rep.projectId() : null;
+            clusters.add(new ActivityCluster(
+                    entry.getKey(),
+                    clip(rep.title(), 120),
+                    summary,
+                    earliest,
+                    latest,
+                    topApps,
+                    rep.status(),
+                    inferredPid,
+                    List.copyOf(candidates),
+                    List.copyOf(memberIds)));
+        }
+        clusters.sort(Comparator
+                .comparingInt((ActivityCluster c) -> c.memberIds().size()).reversed()
+                .thenComparing(ActivityCluster::latestStart, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(ActivityCluster::representativeTitle));
+        return clusters.stream().limit(MAX_CLUSTERS).toList();
     }
 
     private static List<WorkspaceProject> selectPromptProjects(List<WorkspaceProject> allProjects) {
@@ -399,7 +554,7 @@ public final class OntologyClarificationService {
         if (activities == null || activities.isEmpty()) return Map.of();
         Map<String, List<String>> samples = new LinkedHashMap<>();
         for (WorkspaceActivity a : activities) {
-            if (a.dismissed() || a.projectId() == null || a.projectId().isBlank()) continue;
+            if (a.dismissed() || a.deferred() || a.projectId() == null || a.projectId().isBlank()) continue;
             List<String> titles = samples.computeIfAbsent(a.projectId(), k -> new ArrayList<>());
             if (titles.size() >= MAX_PROJECT_SAMPLE_ACTIVITIES) continue;
             String title = clip(a.title(), 120);
@@ -484,14 +639,11 @@ public final class OntologyClarificationService {
             String rawPromptText = required(q.path("prompt").asText(""), 400, "question prompt");
             String cleanedPrompt = sanitizeDisplayText(rawPromptText, idIndex, projectsById);
             String promptText = required(cleanedPrompt.isEmpty() ? rawPromptText : cleanedPrompt, 400, "question prompt");
-            List<String> activityIds = new ArrayList<>();
+            LinkedHashSet<String> activityIds = new LinkedHashSet<>();
             JsonNode actArr = q.get("activityIds");
             if (actArr != null && actArr.isArray()) {
                 for (JsonNode a : actArr) {
-                    String aid = idIndex.resolveActivity(a.asText("").strip(), validActivities);
-                    if (aid != null && !activityIds.contains(aid)) {
-                        activityIds.add(aid);
-                    }
+                    activityIds.addAll(idIndex.resolveActivities(a.asText("").strip(), validActivities));
                 }
             }
             JsonNode optArr = q.get("options");
@@ -518,10 +670,10 @@ public final class OntologyClarificationService {
         JsonNode preArr = root.get("preAssigned");
         if (preArr != null && preArr.isArray()) {
             for (JsonNode p : preArr) {
-                String aid = idIndex.resolveActivity(p.path("activityId").asText("").strip(), validActivities);
+                List<String> aids = idIndex.resolveActivities(p.path("activityId").asText("").strip(), validActivities);
                 String pid = idIndex.resolveProject(p.path("projectId").asText("").strip(), Set.of(), validProjects);
-                if (aid != null && pid != null) {
-                    preAssigned.add(new PreAssigned(aid, pid));
+                if (!aids.isEmpty() && pid != null) {
+                    preAssigned.add(new PreAssigned(aids, pid));
                 }
             }
         }
@@ -545,14 +697,17 @@ public final class OntologyClarificationService {
         return new FreeTextDecision(intent, reply, summary);
     }
 
-    private PreparedProposal parseProposalResponse(String raw, Session session) throws Exception {
+    private PreparedProposal parseProposalResponse(String raw, Session session, boolean allowNewProjects) throws Exception {
         JsonNode root = JSON.readTree(stripFence(raw));
         if (!root.isObject()) throw new IllegalArgumentException("Expected JSON object");
 
         List<NewProjectSpec> newProjects = new ArrayList<>();
         Map<String, NewProjectSpec> newProjectByKey = new LinkedHashMap<>();
         JsonNode npArr = root.get("newProjects");
-        if (npArr != null && npArr.isArray()) {
+        if (npArr != null && npArr.isArray() && !npArr.isEmpty()) {
+            if (!allowNewProjects) {
+                throw new IllegalArgumentException("newProjects is not allowed when applying saved rules");
+            }
             for (int i = 0; i < Math.min(npArr.size(), 10); i++) {
                 JsonNode np = npArr.get(i);
                 String key = np.path("clientKey").asText("new:" + (i + 1)).strip();
@@ -572,7 +727,7 @@ public final class OntologyClarificationService {
             }
         }
 
-        Set<String> validActivityIds = session.pendingById.keySet();
+        Set<String> validActivityIds = session.allPendingById.keySet();
         Set<String> validRealProjects = session.projectsById.keySet();
         Set<String> newProjectKeys = newProjectByKey.keySet();
 
@@ -582,15 +737,17 @@ public final class OntologyClarificationService {
             for (JsonNode item : assignArr) {
                 String rawAid = item.path("activityId").asText("").strip();
                 String rawPid = item.path("projectId").asText("").strip();
-                String aid = session.idIndex.resolveActivity(rawAid, validActivityIds);
-                if (aid == null) {
+                List<String> aids = session.idIndex.resolveActivities(rawAid, validActivityIds);
+                if (aids.isEmpty()) {
                     throw new IllegalArgumentException("Unknown activityId: " + rawAid);
                 }
                 String pid = session.idIndex.resolveProject(rawPid, newProjectKeys, validRealProjects);
                 if (pid == null) {
                     throw new IllegalArgumentException("Unknown projectId: " + rawPid);
                 }
-                assignedByActivity.put(aid, pid);
+                for (String aid : aids) {
+                    assignedByActivity.put(aid, pid);
+                }
             }
         }
 
@@ -599,12 +756,29 @@ public final class OntologyClarificationService {
         if (disArr != null && disArr.isArray()) {
             for (JsonNode d : disArr) {
                 String rawAid = d.asText("").strip();
-                String aid = session.idIndex.resolveActivity(rawAid, validActivityIds);
-                if (aid == null) {
+                List<String> aids = session.idIndex.resolveActivities(rawAid, validActivityIds);
+                if (aids.isEmpty()) {
                     throw new IllegalArgumentException("Unknown dismissed activityId: " + rawAid);
                 }
-                if (!assignedByActivity.containsKey(aid)) {
-                    dismissedIds.add(aid);
+                for (String aid : aids) {
+                    if (!assignedByActivity.containsKey(aid)) dismissedIds.add(aid);
+                }
+            }
+        }
+
+        Set<String> deferredIds = new LinkedHashSet<>();
+        JsonNode defArr = root.get("deferredActivityIds");
+        if (defArr != null && defArr.isArray()) {
+            for (JsonNode d : defArr) {
+                String rawAid = d.asText("").strip();
+                List<String> aids = session.idIndex.resolveActivities(rawAid, validActivityIds);
+                if (aids.isEmpty()) {
+                    throw new IllegalArgumentException("Unknown deferred activityId: " + rawAid);
+                }
+                for (String aid : aids) {
+                    if (!assignedByActivity.containsKey(aid) && !dismissedIds.contains(aid)) {
+                        deferredIds.add(aid);
+                    }
                 }
             }
         }
@@ -622,28 +796,105 @@ public final class OntologyClarificationService {
         }
 
         List<String> newPreferences = new ArrayList<>();
-        JsonNode prefArr = root.get("newPreferences");
-        if (prefArr != null && prefArr.isArray()) {
-            for (JsonNode p : prefArr) {
-                String rule = clip(sanitizeDisplayText(p.asText("").strip(), session.idIndex, session.projectsById), 200);
-                if (!rule.isEmpty() && newPreferences.size() < 10) {
-                    newPreferences.add(rule);
+        if (allowNewProjects) {
+            JsonNode prefArr = root.get("newPreferences");
+            if (prefArr != null && prefArr.isArray()) {
+                for (JsonNode p : prefArr) {
+                    String rule = clip(sanitizeDisplayText(p.asText("").strip(), session.idIndex, session.projectsById), 200);
+                    if (!rule.isEmpty() && newPreferences.size() < 10) {
+                        newPreferences.add(rule);
+                    }
                 }
             }
         }
 
-        // Build BatchPlan
+        List<String> matchedRules = new ArrayList<>();
+        JsonNode matchedArr = root.get("matchedRules");
+        if (matchedArr != null && matchedArr.isArray()) {
+            for (JsonNode r : matchedArr) {
+                String text = clip(sanitizeDisplayText(r.asText("").strip(), session.idIndex, session.projectsById), 200);
+                if (!text.isEmpty() && matchedRules.size() < 20 && !matchedRules.contains(text)) {
+                    matchedRules.add(text);
+                }
+            }
+        }
+
+        // Second-stage fan-out: when new projects or aliases are introduced, match remaining pending records uniquely.
+        Map<String, Integer> aliasMatchedByProject = new HashMap<>();
+        int totalAliasMatched = 0;
+        if (!newProjects.isEmpty() || !aliasAdditions.isEmpty()) {
+            record CandidateProject(String id, String name, List<String> aliases, String source) {}
+            Map<String, List<String>> extraAliases = new HashMap<>();
+            for (AliasAddition add : aliasAdditions) {
+                extraAliases.computeIfAbsent(add.projectId(), k -> new ArrayList<>()).add(add.alias());
+            }
+            List<CandidateProject> candidates = new ArrayList<>();
+            for (WorkspaceProject p : session.projectsById.values()) {
+                List<String> merged = new ArrayList<>();
+                if (p.aliases() != null) merged.addAll(p.aliases());
+                merged.addAll(extraAliases.getOrDefault(p.id(), List.of()));
+                candidates.add(new CandidateProject(p.id(), p.name(), merged, p.source()));
+            }
+            for (NewProjectSpec np : newProjects) {
+                List<String> merged = new ArrayList<>(np.aliases());
+                merged.addAll(extraAliases.getOrDefault(np.clientKey(), List.of()));
+                candidates.add(new CandidateProject(np.clientKey(), np.name(), merged, "manual"));
+            }
+            Set<String> touchedProjects = new HashSet<>(newProjectKeys);
+            for (AliasAddition add : aliasAdditions) touchedProjects.add(add.projectId());
+
+            for (var entry : session.allPendingById.entrySet()) {
+                String aid = entry.getKey();
+                if (assignedByActivity.containsKey(aid) || dismissedIds.contains(aid) || deferredIds.contains(aid)) continue;
+                WorkspaceActivity act = entry.getValue();
+                String text = act.title() + " " + (act.description() == null ? "" : act.description());
+                String matchedPid = null;
+                int hits = 0;
+                for (CandidateProject cp : candidates) {
+                    if ("memory".equals(cp.source())
+                            && cp.name().codePointCount(0, cp.name().length()) > MAX_MEMORY_PROJECT_NAME_CHARS) {
+                        continue;
+                    }
+                    if (!newProjectKeys.contains(cp.id()) && ontology.isRejected(aid, cp.id())) continue;
+                    if (OntologyService.isHighConfidenceTextMatch(text, cp.name(), cp.aliases())) {
+                        matchedPid = cp.id();
+                        hits++;
+                        if (hits > 1) break;
+                    }
+                }
+                if (hits == 1 && touchedProjects.contains(matchedPid)) {
+                    assignedByActivity.put(aid, matchedPid);
+                    aliasMatchedByProject.merge(matchedPid, 1, Integer::sum);
+                    totalAliasMatched++;
+                }
+            }
+        }
+
+        // Enforce bounded BatchPlan decision budget
+        if (assignedByActivity.size() + dismissedIds.size() + deferredIds.size() > MAX_BATCH_DECISIONS) {
+            throw new IllegalArgumentException("Proposal exceeds maximum batch decision limit");
+        }
+
         List<ActivityDecision> decisions = new ArrayList<>();
         Map<String, List<ActivitySnippet>> grouped = new LinkedHashMap<>();
         for (var entry : assignedByActivity.entrySet()) {
             decisions.add(new ActivityDecision(entry.getKey(), "assign", entry.getValue()));
             grouped.computeIfAbsent(entry.getValue(), k -> new ArrayList<>())
-                    .add(toSnippet(session.pendingById.get(entry.getKey())));
+                    .add(toSnippet(session.allPendingById.get(entry.getKey())));
         }
         List<ActivitySnippet> dismissedSnippets = new ArrayList<>();
         for (String aid : dismissedIds) {
             decisions.add(new ActivityDecision(aid, "dismiss", ""));
-            dismissedSnippets.add(toSnippet(session.pendingById.get(aid)));
+            if (dismissedSnippets.size() < MAX_PREVIEW_SAMPLES) {
+                dismissedSnippets.add(toSnippet(session.allPendingById.get(aid)));
+            }
+        }
+        List<ActivitySnippet> deferredSnippets = new ArrayList<>();
+        for (String aid : deferredIds) {
+            decisions.add(new ActivityDecision(aid, "defer", ""));
+            if (deferredSnippets.size() < MAX_PREVIEW_SAMPLES) {
+                deferredSnippets.add(toSnippet(session.allPendingById.get(aid)));
+            }
         }
 
         List<ProposalProjectGroup> groups = new ArrayList<>();
@@ -651,28 +902,33 @@ public final class OntologyClarificationService {
             String pid = entry.getKey();
             boolean isNew = newProjectByKey.containsKey(pid);
             String name = isNew ? newProjectByKey.get(pid).name() : session.projectsById.get(pid).name();
-            groups.add(new ProposalProjectGroup(pid, name, isNew, List.copyOf(entry.getValue())));
+            List<ActivitySnippet> allItems = entry.getValue();
+            List<ActivitySnippet> samples = allItems.stream().limit(MAX_PREVIEW_SAMPLES).toList();
+            groups.add(new ProposalProjectGroup(pid, name, isNew, samples,
+                    allItems.size(), aliasMatchedByProject.getOrDefault(pid, 0)));
         }
 
         BatchPlan plan = new BatchPlan(newProjects, aliasAdditions, decisions, newPreferences);
+        int total = assignedByActivity.size() + dismissedIds.size() + deferredIds.size();
         ProposalView view = new ProposalView(List.copyOf(newProjects), List.copyOf(groups),
-                List.copyOf(dismissedSnippets), List.copyOf(aliasAdditions),
-                List.copyOf(newPreferences), assignedByActivity.size() + dismissedIds.size());
+                List.copyOf(dismissedSnippets), List.copyOf(deferredSnippets),
+                List.copyOf(aliasAdditions), List.copyOf(newPreferences),
+                total, dismissedIds.size(), deferredIds.size(), totalAliasMatched, List.copyOf(matchedRules));
         return new PreparedProposal(view, plan);
     }
 
     static String sanitizeDisplayText(String text, IdIndex idIndex, Map<String, WorkspaceProject> projectsById) {
         if (text == null || text.isBlank()) return "";
-        Set<String> activityAliases = idIndex.activityAliasToId().keySet();
+        Set<String> clusterAliases = idIndex.clusterAliasToIds().keySet();
         Set<String> projectAliases = idIndex.projectAliasToId().keySet();
         Set<String> realProjectNames = new HashSet<>();
         projectsById.values().forEach(p -> { if (p.name() != null) realProjectNames.add(p.name().strip()); });
 
-        // 1. Strip parenthesized groups whose content consists solely of internal session aliases (e.g. "（A1、A3）", "(P1)").
+        // 1. Strip parenthesized groups whose content consists solely of internal session aliases (e.g. "（C1、C3）", "(A1)", "(P1)").
         StringBuilder afterParens = new StringBuilder();
         Matcher parenMatcher = PAREN_GROUP.matcher(text);
         while (parenMatcher.find()) {
-            if (isOnlyInternalCodes(parenMatcher.group(1), activityAliases, projectAliases)) {
+            if (isOnlyInternalCodes(parenMatcher.group(1), clusterAliases, projectAliases)) {
                 parenMatcher.appendReplacement(afterParens, "");
             } else {
                 parenMatcher.appendReplacement(afterParens, Matcher.quoteReplacement(parenMatcher.group(0)));
@@ -690,20 +946,19 @@ public final class OntologyClarificationService {
             WorkspaceProject proj = projectsById.get(idIndex.projectAliasToId().get(pAlias));
             if (proj == null || proj.name() == null || proj.name().isBlank()) continue;
             String name = proj.name().strip();
-            // Avoid duplicating name when model wrote "test1 P1"
             Pattern duplicatePattern = Pattern.compile(Pattern.quote(name) + "\\s+" + Pattern.quote(pAlias) + "(?![A-Za-z0-9_])");
             out = duplicatePattern.matcher(out).replaceAll(Matcher.quoteReplacement(name));
             Pattern standalonePattern = Pattern.compile("(?<![A-Za-z0-9_])" + Pattern.quote(pAlias) + "(?![A-Za-z0-9_])");
             out = standalonePattern.matcher(out).replaceAll(Matcher.quoteReplacement(name));
         }
 
-        // 3. Remove any stray activity alias sequences outside parentheses (longest first, e.g. A30 before A3).
-        if (!activityAliases.isEmpty()) {
-            List<String> sortedActivityAliases = activityAliases.stream()
+        // 3. Remove any stray cluster alias sequences outside parentheses (longest first, e.g. C30 before C3).
+        if (!clusterAliases.isEmpty()) {
+            List<String> sortedClusterAliases = clusterAliases.stream()
                     .sorted(Comparator.comparingInt(String::length).reversed())
                     .map(Pattern::quote)
                     .toList();
-            String tokenAlt = String.join("|", sortedActivityAliases);
+            String tokenAlt = String.join("|", sortedClusterAliases);
             Pattern seqPattern = Pattern.compile("(?<![A-Za-z0-9_])(?:" + tokenAlt + ")(?:[\\s,，、;；/&~\\-—–]+(?:" + tokenAlt + "))*(?![A-Za-z0-9_])");
             out = seqPattern.matcher(out).replaceAll("");
         }
@@ -717,13 +972,13 @@ public final class OntologyClarificationService {
         return out.strip();
     }
 
-    private static boolean isOnlyInternalCodes(String inner, Set<String> activityAliases, Set<String> projectAliases) {
+    private static boolean isOnlyInternalCodes(String inner, Set<String> clusterAliases, Set<String> projectAliases) {
         if (inner == null || inner.isBlank()) return false;
         String[] parts = CODE_SEPARATOR.split(inner.strip());
         boolean sawCode = false;
         for (String part : parts) {
             if (part.isEmpty()) continue;
-            if (activityAliases.contains(part) || projectAliases.contains(part) || NEW_KEY_TOKEN.matcher(part).matches()) {
+            if (clusterAliases.contains(part) || projectAliases.contains(part) || NEW_KEY_TOKEN.matcher(part).matches()) {
                 sawCode = true;
             } else {
                 return false;
@@ -733,13 +988,19 @@ public final class OntologyClarificationService {
     }
 
     private SessionView toView(Session session) {
-        List<QuestionView> qViews = session.questions.stream().map(q -> new QuestionView(
-                q.id(), q.category(), q.inferredProject(), q.prompt(),
-                q.activityIds().stream().map(session.pendingById::get).filter(Objects::nonNull).map(this::toSnippet).toList(),
-                q.options(),
-                List.copyOf(session.followUpsByQuestion.getOrDefault(q.id(), List.of())))).toList();
+        List<QuestionView> qViews = session.questions.stream().map(q -> {
+            List<ActivitySnippet> allItems = q.activityIds().stream()
+                    .map(session.allPendingById::get)
+                    .filter(Objects::nonNull)
+                    .map(this::toSnippet)
+                    .toList();
+            List<ActivitySnippet> samples = allItems.stream().limit(MAX_PREVIEW_SAMPLES).toList();
+            return new QuestionView(q.id(), q.category(), q.inferredProject(), q.prompt(),
+                    samples, allItems.size(), q.options(),
+                    List.copyOf(session.followUpsByQuestion.getOrDefault(q.id(), List.of())));
+        }).toList();
         return new SessionView(session.id, session.answers.size(), session.questions.size(),
-                session.pendingById.size(), qViews, List.copyOf(session.answers),
+                session.allPendingById.size(), qViews, List.copyOf(session.answers),
                 session.proposal == null ? null : session.proposal.view());
     }
 
@@ -747,33 +1008,60 @@ public final class OntologyClarificationService {
         return new ActivitySnippet(a.id(), a.title(), a.start(), a.end(), a.apps());
     }
 
-    private String buildStartPrompt(List<WorkspaceActivity> pending, List<WorkspaceProject> projects,
+    private String buildStartPrompt(List<ActivityCluster> clusters, List<WorkspaceProject> projects,
                                     Map<String, List<String>> projectSamples, IdIndex idIndex,
                                     List<PreferenceRule> preferences) {
         StringBuilder sb = new StringBuilder();
         boolean zh = lang.code().startsWith("zh");
         sb.append(zh
-                ? "你是个人工作项目整理助手。请对下面的待整理活动按两步生成 1 到 4 个高杠杆澄清问题：\n"
+                ? "你是个人工作项目整理助手。下面的 pendingClusters 已按规范化标题聚合成簇（每个簇包含 count 条历史记录，你的选择会自动扇出到该簇的全部历史记录）。请按两步生成 1 到 4 个高杠杆澄清问题：\n"
                   + "第一步（先推测项目名称）：根据每组聚类活动的标题、摘要和应用线索，先提炼最贴切、具体、简短的工作项目名称，写入 inferredProject（若该组明显是日常杂务/非项目则留空）。\n"
-                  + "第二步（再提供贴合候选）：围绕推测出的项目名称提出自然语言确认问题，并给出 2 到 4 个清晰可点选的候选选项（如采用推测项目名新建、备选命名或粒度拆分、语义确实相关的已有项目、或折叠为日常杂务/暂不归类）。\n"
+                  + "第二步（再提供贴合候选）：围绕推测出的项目名称提出自然语言确认问题，并给出 2 到 4 个清晰可点选的候选选项（如采用推测项目名新建、语义确实相关的已有项目、折叠为日常杂务、或暂留稍后处理）。\n"
                   + "严格约束：\n"
-                  + "- 仅当某个已有项目在名称、描述、别名或 sampleActivities 上与当前活动组存在明确语义关联时，才可将其纳入提问或选项；若某已有项目与当前组语义无关、缺乏描述/关联线索或仅为测试占位名，严禁强行塞入问题或候选选项。\n"
-                  + "- 短 id（如 A1、P1）仅用于 JSON 的 activityIds/activityId/projectId 字段；严禁在 category、inferredProject、prompt、options[].title、options[].description 等面向用户的展示文案中出现任何 A1/P1 内部编号，已有项目必须写可读项目名，活动用主题概括即可。\n"
+                  + "- 仅当某个已有项目在名称、描述、别名或 sampleActivities 上与当前活动簇存在明确语义关联时，才可将其纳入提问或选项；严禁将无关或测试占位项目强行塞入。\n"
+                  + "- 短 id（如 C1、P1）仅用于 JSON 的 activityIds/activityId/projectId 字段；严禁在 category、inferredProject、prompt、options[].title、options[].description 等用户展示文案中出现任何 C1/P1/A1 内部编号，已有项目必须写可读项目名。\n"
                   + "- 严禁编造不存在的 ID，不要声称任务已完成。\n"
-                : "You are a personal work-project organizer. Generate 1 to 4 high-leverage clarification questions for the pending activities in two steps:\n"
-                  + "Step 1 (Infer project names first): From each cluster's activity titles, summaries, and apps, infer the most accurate, specific, concise project name and write it into inferredProject (leave empty if the cluster is clearly daily misc / non-project).\n"
-                  + "Step 2 (Then provide relevant candidates): Phrase a clear natural-language question around that inferred project name and provide 2 to 4 relevant candidate options (e.g., create with the inferred name, an alternative name or split, a genuinely semantically related existing project, or fold as daily misc / leave unassigned).\n"
+                : "You are a personal work-project organizer. pendingClusters below are pre-clustered by normalized title (each cluster represents `count` historical records; decisions fan out automatically to all members). Generate 1 to 4 high-leverage clarification questions in two steps:\n"
+                  + "Step 1 (Infer project names first): From each cluster's title, summary, and apps, infer the most accurate, specific, concise project name and write it into inferredProject (leave empty if clearly daily misc / non-project).\n"
+                  + "Step 2 (Then provide relevant candidates): Phrase a natural-language question around that inferred name with 2 to 4 clear options (create with the inferred name, a semantically related existing project, fold as daily misc, or defer for later).\n"
                   + "Strict rules:\n"
-                  + "- Include an existing project in a question or option ONLY when its name, description, aliases, or sampleActivities are clearly semantically related to the cluster; NEVER force unrelated or placeholder existing projects into questions or options.\n"
-                  + "- Short ids (e.g. A1, P1) are ONLY for JSON activityIds/activityId/projectId fields; NEVER include A1/P1 codes in user-facing text (category, inferredProject, prompt, options[].title, options[].description)—always use readable project names and topic summaries.\n"
+                  + "- Include an existing project ONLY when clearly semantically related via name, description, aliases, or sampleActivities; NEVER force unrelated or placeholder projects.\n"
+                  + "- Short ids (e.g. C1, P1) are ONLY for JSON activityIds/activityId/projectId fields; NEVER include C1/P1/A1 codes in user-facing text.\n"
                   + "- Never invent IDs or claim task completion.\n");
         sb.append("\nExisting projects (JSON):\n").append(toJson(formatPromptProjects(projects, idIndex, projectSamples, true)));
         sb.append("\n\nPersisted user preference rules:\n").append(formatPreferences(preferences));
-        sb.append("\n\nPending activities (JSON):\n").append(toJson(formatPromptActivities(pending, idIndex, true)));
+        sb.append("\n\nPending activity clusters (JSON):\n").append(toJson(formatPromptClusters(clusters, idIndex, true)));
         sb.append("\n\nReturn ONLY a JSON object with schema:\n")
-                .append("{\"questions\":[{\"id\":\"q1\",\"category\":\"short topic\",\"inferredProject\":\"concise inferred project name or empty\",\"prompt\":\"clear natural-language question without A1/P1 codes\",\"activityIds\":[\"A1\"],")
+                .append("{\"questions\":[{\"id\":\"q1\",\"category\":\"short topic\",\"inferredProject\":\"concise inferred project name or empty\",\"prompt\":\"clear natural-language question without C1/P1 codes\",\"activityIds\":[\"C1\"],")
                 .append("\"options\":[{\"key\":\"opt1\",\"title\":\"readable candidate option without P1 code\",\"description\":\"effect\",\"recommended\":true},{\"key\":\"opt2\",\"title\":\"...\",\"description\":\"...\",\"recommended\":false}]}],")
-                .append("\"preAssigned\":[{\"activityId\":\"A2\",\"projectId\":\"P1\"}]}");
+                .append("\"preAssigned\":[{\"activityId\":\"C2\",\"projectId\":\"P1\"}]}");
+        return sb.toString();
+    }
+
+    private String buildApplyRulesPrompt(Session session) {
+        StringBuilder sb = new StringBuilder();
+        boolean zh = lang.code().startsWith("zh");
+        sb.append(zh
+                ? "请严格依据下方“已记住的用户归类偏好规则”，对 pendingClusters 中的活动簇进行保守匹配，生成批量预整理草案 JSON。\n"
+                  + "严格约束：\n"
+                  + "- 宁漏勿错：仅当某个簇明确符合某条已保存规则时，才输出对应动作；规则未覆盖或存在歧义的簇必须留空不输出。\n"
+                  + "- 严禁创建新项目（不得输出 newProjects，也不得编造项目 ID）；归入项目只允许使用 Existing projects 中的短 id（如 P1）。\n"
+                  + "- 明确属于日常杂务/可折叠的放入 dismissedActivityIds；明确属于暂留/暂不立项/观察中的放入 deferredActivityIds。\n"
+                  + "- 将实际命中的规则摘要写入 matchedRules，不得在 matchedRules 中出现 C1/P1 等内部短编号，不得声称任务已完成。\n"
+                : "Strictly apply the saved user preference rules below to match pendingClusters conservatively and produce a batch pre-organization proposal JSON.\n"
+                  + "Strict rules:\n"
+                  + "- Be conservative: emit an action ONLY when a cluster clearly matches a saved rule; omit uncovered or ambiguous clusters.\n"
+                  + "- NEVER create new projects (no newProjects) or invent IDs; assignments may only reference existing project short ids (e.g. P1).\n"
+                  + "- Put clearly foldable misc clusters in dismissedActivityIds; put clearly deferred/hold-for-later clusters in deferredActivityIds.\n"
+                  + "- List concise matched rule descriptions in matchedRules without internal C1/P1 codes, and never claim task completion.\n");
+        sb.append("\nExisting projects:\n").append(toJson(formatPromptProjects(session.promptProjects, session.idIndex, session.projectSampleActivities, true)));
+        sb.append("\n\nPersisted user preference rules:\n").append(formatPreferences(session.preferences));
+        sb.append("\n\nPending activity clusters:\n").append(toJson(formatPromptClusters(session.clusters, session.idIndex, true)));
+        sb.append("\n\nReturn ONLY a JSON object with schema:\n")
+                .append("{\"assignments\":[{\"activityId\":\"C1\",\"projectId\":\"P1\"}],")
+                .append("\"dismissedActivityIds\":[\"C2\"],")
+                .append("\"deferredActivityIds\":[\"C3\"],")
+                .append("\"matchedRules\":[\"concise matched rule summary without C1/P1 codes\"]}");
         return sb.toString();
     }
 
@@ -783,20 +1071,22 @@ public final class OntologyClarificationService {
         sb.append(zh
                 ? "用户正在「AI 智能整理」的当前问题下输入了一段自由文本。请判断用户意图：\n"
                   + "- 如果用户是在提问、求证或想了解某个项目/活动是什么（例如带问号、“xxx是什么”、“有哪些记录”、“为什么推荐这个”），返回 intent=\"followup\"，并在 reply 中仅基于下方本地项目与活动事实给出简明直接的解释（未填写描述或无关联记录时如实说明，严禁编造）。\n"
-                  + "- 如果用户明确给出了归类决定（例如“归入某某项目”、“新建一个叫某某的项目”、“这些算日常杂务”、“先跳过不归类”），返回 intent=\"answer\"，并在 answerSummary 中给出简短归类决定摘要。\n"
-                  + "严禁在 reply 或 answerSummary 中出现 A1/P1 等内部短编号，不要声称任务已完成。\n"
+                  + "- 如果用户明确给出了归类决定（例如“归入某某项目”、“新建一个叫某某的项目”、“这些算日常杂务”、“暂留/暂不立项/先跳过”），返回 intent=\"answer\"，并在 answerSummary 中给出简短归类决定摘要。\n"
+                  + "严禁在 reply 或 answerSummary 中出现 C1/A1/P1 等内部短编号，不要声称任务已完成。\n"
                 : "The user submitted free text on the current clarification question. Classify their intent:\n"
-                  + "- If the user is asking a question or seeking background about a project or activities (e.g. 'what is X?', 'which records are these?'), return intent=\"followup\" and answer concisely in reply using ONLY the local project/activity facts below (state honestly if a project has no description or linked records; never invent facts).\n"
-                  + "- If the user gave a clear classification decision (e.g. assign to a project, create a new project, fold as misc, skip), return intent=\"answer\" with a brief answerSummary.\n"
-                  + "Never include internal short codes (A1/P1) in reply or answerSummary, and never claim task completion.\n");
+                  + "- If the user is asking a question or seeking background about a project or activities, return intent=\"followup\" and answer concisely in reply using ONLY the local facts below.\n"
+                  + "- If the user gave a clear classification decision (assign, create new project, fold as misc, defer/skip), return intent=\"answer\" with a brief answerSummary.\n"
+                  + "Never include internal short codes (C1/A1/P1) in reply or answerSummary, and never claim task completion.\n");
 
         Map<String, Object> qMap = new LinkedHashMap<>();
         qMap.put("category", question.category());
         if (!question.inferredProject().isEmpty()) qMap.put("inferredProject", question.inferredProject());
         qMap.put("prompt", question.prompt());
         qMap.put("options", question.options().stream().map(o -> Map.of("title", o.title(), "description", o.description())).toList());
+        qMap.put("affectedCount", question.activityIds().size());
         qMap.put("affectedActivities", question.activityIds().stream()
-                .map(session.pendingById::get).filter(Objects::nonNull)
+                .limit(MAX_PREVIEW_SAMPLES)
+                .map(session.allPendingById::get).filter(Objects::nonNull)
                 .map(a -> Map.of("title", clip(a.title(), 120), "apps", a.apps()))
                 .toList());
         sb.append("\nCurrent question:\n").append(toJson(qMap));
@@ -832,16 +1122,17 @@ public final class OntologyClarificationService {
         StringBuilder sb = new StringBuilder();
         boolean zh = lang.code().startsWith("zh");
         sb.append(zh
-                ? "根据用户的澄清回答，生成最终的结构化整理草案 JSON。所有 activityId 必须使用待整理列表中的短 id（如 A1），所有 projectId 必须使用已有项目的短 id（如 P1）或你在 newProjects 中声明的 clientKey。newPreferences 中不要出现 A1/P1 内部编号。不得编造 ID，不得声称任务已完成。\n"
-                : "Generate the final structured organization proposal JSON based on the user's clarification answers. Every activityId must use a short id from the pending list (e.g. A1) and every projectId must be an existing project short id (e.g. P1) or a clientKey declared in newProjects. Do not put A1/P1 codes inside newPreferences. Never invent IDs or claim task completion.\n");
+                ? "根据用户的澄清回答，生成最终的结构化整理草案 JSON。所有 activityId 必须使用待整理簇短 id（如 C1，服务端会自动展开到该簇全部历史记录），所有 projectId 必须使用已有项目短 id（如 P1）或你在 newProjects 中声明的 clientKey。用户选择“日常杂务/折叠”的写入 dismissedActivityIds；用户选择“暂留/暂不立项/跳过”的写入 deferredActivityIds（不要留空丢弃）。newPreferences 中不要出现 C1/A1/P1 内部编号。不得编造 ID，不得声称任务已完成。\n"
+                : "Generate the final structured organization proposal JSON based on the user's clarification answers. Every activityId must use a cluster short id (e.g. C1; the server fans out to all matching historical records), and every projectId must be an existing project short id (e.g. P1) or a clientKey declared in newProjects. Put foldable misc clusters in dismissedActivityIds and deferred/hold-for-later/skipped clusters in deferredActivityIds. Do not put C1/A1/P1 codes inside newPreferences. Never invent IDs or claim task completion.\n");
         sb.append("\nExisting projects:\n").append(toJson(formatPromptProjects(session.promptProjects, session.idIndex, session.projectSampleActivities, false)));
         sb.append("\n\nPersisted user preference rules:\n").append(formatPreferences(session.preferences));
-        sb.append("\n\nPending activities:\n").append(toJson(formatPromptActivities(new ArrayList<>(session.pendingById.values()), session.idIndex, false)));
+        sb.append("\n\nPending activity clusters:\n").append(toJson(formatPromptClusters(session.clusters, session.idIndex, false)));
         sb.append("\n\nQuestions & user answers:\n").append(toJson(buildQaPairs(session)));
         sb.append("\n\nReturn ONLY a JSON object with schema:\n")
                 .append("{\"newProjects\":[{\"clientKey\":\"new:1\",\"name\":\"...\",\"description\":\"...\",\"aliases\":[\"...\"]}],")
-                .append("\"assignments\":[{\"activityId\":\"A1\",\"projectId\":\"P1\"}],")
-                .append("\"dismissedActivityIds\":[\"A2\"],")
+                .append("\"assignments\":[{\"activityId\":\"C1\",\"projectId\":\"P1\"}],")
+                .append("\"dismissedActivityIds\":[\"C2\"],")
+                .append("\"deferredActivityIds\":[\"C3\"],")
                 .append("\"aliasAdditions\":[{\"projectId\":\"P1\",\"alias\":\"...\"}],")
                 .append("\"newPreferences\":[\"concise reusable preference rule\"]}");
         return sb.toString();
@@ -874,26 +1165,33 @@ public final class OntologyClarificationService {
         return rows;
     }
 
-    private List<Map<String, Object>> formatPromptActivities(List<WorkspaceActivity> activities,
-                                                             IdIndex idIndex, boolean includeSummary) {
-        List<Map<String, Object>> rows = new ArrayList<>(activities.size());
-        for (WorkspaceActivity a : activities) {
+    private List<Map<String, Object>> formatPromptClusters(List<ActivityCluster> clusters,
+                                                           IdIndex idIndex, boolean includeSummary) {
+        List<Map<String, Object>> rows = new ArrayList<>(clusters.size());
+        for (int i = 0; i < clusters.size(); i++) {
+            ActivityCluster c = clusters.get(i);
             Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", idIndex.activityIdToAlias().getOrDefault(a.id(), a.id()));
-            row.put("title", clip(a.title(), 120));
-            if (includeSummary && a.description() != null && !a.description().isBlank()) {
-                row.put("summary", clip(a.description(), 100));
+            row.put("id", "C" + (i + 1));
+            row.put("title", c.representativeTitle());
+            row.put("count", c.memberIds().size());
+            if (c.earliestStart() != null && c.latestStart() != null) {
+                String startDay = c.earliestStart().atZone(ZoneOffset.UTC).toLocalDate().toString();
+                String endDay = c.latestStart().atZone(ZoneOffset.UTC).toLocalDate().toString();
+                row.put("dateRange", startDay.equals(endDay) ? startDay : startDay + ".." + endDay);
             }
-            if (a.apps() != null && !a.apps().isEmpty()) {
-                row.put("apps", a.apps());
+            if (includeSummary && c.sampleSummary() != null && !c.sampleSummary().isBlank()) {
+                row.put("summary", c.sampleSummary());
             }
-            row.put("status", a.status());
-            if (includeSummary && a.projectId() != null && !a.projectId().isBlank()) {
-                String shortPid = idIndex.projectIdToAlias().get(a.projectId());
+            if (c.apps() != null && !c.apps().isEmpty()) {
+                row.put("apps", c.apps());
+            }
+            row.put("status", c.status());
+            if (includeSummary && c.inferredProjectId() != null && !c.inferredProjectId().isBlank()) {
+                String shortPid = idIndex.projectIdToAlias().get(c.inferredProjectId());
                 if (shortPid != null) row.put("currentProjectId", shortPid);
             }
-            if (includeSummary && a.candidateProjectIds() != null && !a.candidateProjectIds().isEmpty()) {
-                List<String> cands = a.candidateProjectIds().stream()
+            if (includeSummary && c.candidateProjectIds() != null && !c.candidateProjectIds().isEmpty()) {
+                List<String> cands = c.candidateProjectIds().stream()
                         .map(id -> idIndex.projectIdToAlias().get(id))
                         .filter(Objects::nonNull)
                         .toList();
@@ -913,9 +1211,13 @@ public final class OntologyClarificationService {
             row.put("questionId", q.id());
             if (!q.inferredProject().isEmpty()) row.put("inferredProject", q.inferredProject());
             row.put("prompt", q.prompt());
-            row.put("activityIds", q.activityIds().stream()
-                    .map(id -> session.idIndex.activityIdToAlias().getOrDefault(id, id))
-                    .toList());
+            LinkedHashSet<String> clusterAliases = new LinkedHashSet<>();
+            for (String aid : q.activityIds()) {
+                List<String> aliases = session.clusterAliasByFirstId.get(aid);
+                if (aliases != null) clusterAliases.addAll(aliases);
+            }
+            row.put("activityIds", List.copyOf(clusterAliases));
+            row.put("activityCount", q.activityIds().size());
             List<FollowUpView> followUps = session.followUpsByQuestion.getOrDefault(q.id(), List.of());
             if (!followUps.isEmpty()) {
                 row.put("followUps", followUps);

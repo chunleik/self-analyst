@@ -62,11 +62,11 @@ class WikiRepairServiceTest {
         }
     }
     @TempDir Path directory;
-    static final Instant START = Instant.parse("2026-10-10T10:00:00Z");
-    static final Clock CLOCK = Clock.fixed(START.plusSeconds(7200), ZoneOffset.UTC);
+    static final Instant START = Instant.parse("2026-10-10T04:00:00Z");
+    static final Clock CLOCK = Clock.fixed(START.plusSeconds(12 * 3600), ZoneOffset.UTC);
 
     static WikiEntry entry(String id) {
-        return new WikiEntry(id, WikiLevel.HOUR, START, START.plusSeconds(3600), "UTC", WikiStatus.FAILED,
+        return new WikiEntry(id, WikiLevel.HALF_DAY, START, START.plusSeconds(8 * 3600), "UTC", WikiStatus.FAILED,
                 null, null, List.of(), new WikiEntry.WikiMetrics(100, 20, 2, List.of(new WikiEntry.AppDuration("IDE", 100)),
                 Map.of("generationProgress", Map.of("state", "quality", "calls", 3, "tokens", 900,
                         "configurationStamp", "private-config"))), List.of(), "fake", "v1", 2, START.plusSeconds(9999),

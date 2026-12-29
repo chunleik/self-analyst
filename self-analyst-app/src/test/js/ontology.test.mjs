@@ -343,11 +343,229 @@ test('coverage stays quiet when healthy, warns when truncated, and stale loads d
   assert.match(h.ctx.knowledge.coverage.textContent, /ontology.status.truncated/);
 });
 
+test('offline high-confidence inferred preview renders concrete activities, match basis, selective confirm, and undo', async () => {
+  let hcCount = 15;
+  let confirmBodies = [];
+  const h = setup(async (url, opts) => {
+    if (url.endsWith('/workspace')) return sampleWorkspace({ llmAvailable: false, highConfidenceInferredCount: hcCount, pendingCount: hcCount });
+    if (url.endsWith('/inferred/preview')) {
+      return {
+        totalActivities: 15,
+        groups: [
+          {
+            projectId: 'p1',
+            projectName: '<img src=x>',
+            totalCount: 11,
+            matchedTerms: ['SelfAnalyst', '<b>self-analyst</b>'],
+            matchedTermByActivityId: { a1: '<b>self-analyst</b>' },
+            sampleActivities: [
+              {
+                id: 'a1',
+                title: 'Refactor <script>x()</script> preview',
+                description: 'Matched via self-analyst alias in summary',
+                start: '2026-12-25T02:00:00Z',
+                apps: ['VS Code', 'Chrome']
+              }
+            ]
+          },
+          {
+            projectId: 'p2',
+            projectName: '知识工程',
+            totalCount: 4,
+            matchedTerms: ['知识工程'],
+            matchedTermByActivityId: { a2: '知识工程' },
+            sampleActivities: [
+              {
+                id: 'a2',
+                title: '整理知识工程文档',
+                description: '整理知识工程文档',
+                start: '2026-12-26T02:00:00Z',
+                apps: ['Obsidian']
+              }
+            ]
+          }
+        ]
+      };
+    }
+    if (url.endsWith('/inferred/confirm')) {
+      assert.equal(opts.method, 'POST');
+      const body = JSON.parse(opts.body);
+      confirmBodies.push(body);
+      const confirmedCount = (body.projectIds || []).includes('p2') ? 15 : 11;
+      hcCount -= confirmedCount;
+      return { undoToken: 'undo:hc', assignedCount: confirmedCount };
+    }
+    if (url.endsWith('/clarify/undo')) {
+      hcCount = 15;
+      return { ok: true };
+    }
+    return {};
+  });
+
+  await h.ctx.openKnowledge();
+  assert.match(h.root.textContent, /ontology\.inferred\.title/);
+  button(h.root, 'ontology.inferred.previewBtn').events.click();
+  await flush();
+
+  // Groups are expanded by default and show concrete activity details, descriptions, apps, match basis, and overflow hint safely
+  const detailsEls = all(h.root).filter(e => e.classes.has('knowledge-group-details'));
+  assert.equal(detailsEls.length, 2);
+  assert.equal(detailsEls.every(d => d.open === true), true);
+  assert.match(h.root.textContent, /<img src=x>/);
+  assert.match(h.root.textContent, /Refactor <script>x\(\)<\/script> preview/);
+  assert.match(h.root.textContent, /Matched via self-analyst alias in summary/);
+  assert.match(h.root.textContent, /VS Code, Chrome/);
+  assert.match(h.root.textContent, /ontology\.inferred\.matchedBasis/);
+  assert.match(h.root.textContent, /ontology\.inferred\.matchedTerm/);
+  assert.match(h.root.textContent, /ontology\.preview\.moreCount:\{"count":10\}/);
+  assert.match(h.root.textContent, /整理知识工程文档/);
+  assert.equal(all(h.root).some(n => n.tag === 'img' || n.tag === 'script' || n.tag === 'b'), false);
+
+  // Unchecking second project updates confirm label and sends only selected projectIds
+  const checkboxes = all(h.root).filter(e => e.classes.has('knowledge-group-checkbox'));
+  assert.equal(checkboxes.length, 2);
+  checkboxes[1].checked = false;
+  checkboxes[1].events.change();
+  const selectedBtn = button(h.root, 'ontology.inferred.confirmSelected:{"count":11}');
+  assert.ok(selectedBtn, 'confirm button should reflect selected record count');
+
+  // Unchecking all groups disables confirm button
+  const updatedBoxes = all(h.root).filter(e => e.classes.has('knowledge-group-checkbox'));
+  updatedBoxes[0].checked = false;
+  updatedBoxes[0].events.change();
+  assert.equal(button(h.root, 'ontology.inferred.confirmAll').disabled, true);
+
+  // Re-check first project and confirm only p1
+  const reBoxes = all(h.root).filter(e => e.classes.has('knowledge-group-checkbox'));
+  reBoxes[0].checked = true;
+  reBoxes[0].events.change();
+  button(h.root, 'ontology.inferred.confirmSelected:{"count":11}').events.click();
+  await flush();
+  assert.deepEqual(confirmBodies, [{ projectIds: ['p1'] }]);
+  assert.equal(h.ctx.knowledge.undoToken, 'undo:hc');
+  assert.match(h.root.textContent, /ontology\.inferred\.confirmedSummary:\{"count":11\}/);
+
+  button(h.root, 'ontology.clarify.undo').events.click();
+  await flush();
+  assert.equal(h.ctx.knowledge.undoToken, null);
+  assert.match(h.root.textContent, /ontology\.inferred\.title/);
+});
+
+test('proposal card renders expandable sample activities for project groups, dismissed, and deferred entries', async () => {
+  const h = setup(async (url) => {
+    if (url.endsWith('/workspace')) return sampleWorkspace({ pendingCount: 4 });
+    if (url.endsWith('/clarify/apply-rules')) {
+      return {
+        sessionId: 'rules:2', stepIndex: 0, totalQuestions: 0, pendingCount: 4, questions: [], answers: [],
+        proposal: {
+          newProjects: [],
+          projectGroups: [{
+            projectId: 'p1', projectName: 'SelfAnalyst', isNew: false, totalCount: 3, aliasMatchedCount: 1,
+            activities: [{ id: 'a1', title: 'Fix ontology preview', start: '2026-12-25T02:00:00Z', apps: ['VS Code'] }]
+          }],
+          dismissedActivities: [{ id: 'a2', title: 'Casual chat', start: '2026-12-25T03:00:00Z', apps: ['WeChat'] }],
+          dismissedCount: 1,
+          deferredActivities: [{ id: 'a3', title: 'Unknown benchmark note', start: '2026-12-25T04:00:00Z', apps: ['Chrome'] }],
+          deferredCount: 1,
+          aliasAdditions: [], newPreferences: [], matchedRules: ['Chat -> misc'], totalActivities: 5
+        }
+      };
+    }
+    return {};
+  });
+
+  await h.ctx.openKnowledge();
+  button(h.root, 'ontology.rulesBatch.start').events.click();
+  await flush();
+  const proposalDetails = all(h.root).filter(e => e.classes.has('knowledge-proposal-details'));
+  assert.equal(proposalDetails.length, 3);
+  assert.match(h.root.textContent, /Fix ontology preview/);
+  assert.match(h.root.textContent, /ontology\.preview\.moreCount:\{"count":2\}/);
+  assert.match(h.root.textContent, /Casual chat/);
+  assert.match(h.root.textContent, /Unknown benchmark note/);
+});
+
+test('manual rule batch pre-organization handles hit proposal, zero-hit notice, alias/deferred counts, and deferred restore', async () => {
+  let hitMode = true;
+  let deferredCount = 2;
+  const h = setup(async (url, opts) => {
+    if (url.endsWith('/workspace')) {
+      return sampleWorkspace({
+        pendingCount: 2,
+        deferredCount,
+        activities: [
+          {
+            id: 'd1', title: '<script>defer()</script>', description: '', start: '2026-12-25T02:00:00Z',
+            end: '2026-12-25T03:00:00Z', periodMeaning: 'summary-period-not-task-duration', apps: [],
+            evidence: [], status: 'deferred', projectId: null, projectName: null, candidateProjectIds: [], dismissed: false, deferred: true
+          }
+        ]
+      });
+    }
+    if (url.endsWith('/clarify/apply-rules')) {
+      if (!hitMode) {
+        return { sessionId: null, stepIndex: 0, totalQuestions: 0, pendingCount: 2, questions: [], answers: [], proposal: { totalActivities: 0, matchedRules: [] } };
+      }
+      return {
+        sessionId: 'rules:1', stepIndex: 0, totalQuestions: 0, pendingCount: 2, questions: [], answers: [],
+        proposal: {
+          newProjects: [],
+          projectGroups: [{ projectId: 'p1', projectName: 'SelfAnalyst', isNew: false, activities: [], totalCount: 5, aliasMatchedCount: 2 }],
+          dismissedActivities: [], dismissedCount: 0,
+          deferredActivities: [], deferredCount: 1,
+          aliasAdditions: [], newPreferences: [],
+          matchedRules: ['<b>FOAF -> SelfAnalyst</b>'],
+          totalActivities: 6
+        }
+      };
+    }
+    if (url.endsWith('/clarify/rules%3A1/apply')) {
+      return { undoToken: 'undo:rules', assignedCount: 5, dismissedCount: 0, deferredCount: 1 };
+    }
+    if (url.endsWith('/deferred/restore')) {
+      assert.equal(opts.method, 'POST');
+      deferredCount = 0;
+      return { ok: true, restoredCount: 2 };
+    }
+    return {};
+  });
+
+  await h.ctx.openKnowledge();
+  // Deferred card renders safely and restores all deferred items
+  assert.match(h.root.textContent, /ontology\.deferred\.title/);
+  assert.match(h.root.textContent, /<script>defer\(\)<\/script>/);
+  assert.equal(all(h.root).some(n => n.tag === 'script'), false);
+  button(h.root, 'ontology.deferred.restoreAll').events.click();
+  await flush();
+  assert.match(h.root.textContent, /ontology\.deferred\.restoredSummary/);
+
+  // Zero-hit rules run closes organizer and shows notice
+  hitMode = false;
+  button(h.root, 'ontology.rulesBatch.start').events.click();
+  await flush();
+  assert.equal(h.ctx.knowledge.organizer.active, false);
+  assert.match(h.root.textContent, /ontology\.rulesBatch\.noMatch/);
+
+  // Hit rules run goes straight to proposal showing aliasMatched, deferred, matchedRules safely
+  hitMode = true;
+  button(h.root, 'ontology.rulesBatch.start').events.click();
+  await flush();
+  assert.equal(h.ctx.knowledge.organizer.active, true);
+  assert.match(h.root.textContent, /ontology\.clarify\.aliasMatched/);
+  assert.match(h.root.textContent, /ontology\.clarify\.proposalDeferred/);
+  assert.match(h.root.textContent, /<b>FOAF -> SelfAnalyst<\/b>/);
+  assert.equal(all(h.root).some(n => n.tag === 'b'), false);
+
+  button(h.root, 'ontology.clarify.apply').events.click();
+  await flush();
+  assert.match(h.root.textContent, /ontology\.clarify\.appliedSummaryWithDeferred/);
+});
+
 test('all knowledge i18n keys exist in both zh and en catalogs', () => {
   const dynamic = [
     'status.current', 'status.unavailable', 'status.truncated',
     'clarify.llmUnavailable', 'clarify.budgetExceeded', 'clarify.invalidModelOutput', 'clarify.conflict',
-    'clarify.timeout', 'clarify.requestFailed'
+    'clarify.timeout', 'clarify.requestFailed', 'clarify.noPreferences'
   ];
   const keys = [...source.matchAll(/"(ontology\.[\w.]+)"/g)].map(m => m[1]).filter(k => !k.endsWith('.')).concat(dynamic.map(k => 'ontology.' + k));
   for (const lang of ['en', 'zh']) {

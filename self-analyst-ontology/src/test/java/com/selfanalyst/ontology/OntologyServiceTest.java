@@ -235,4 +235,124 @@ class OntologyServiceTest {
         }
     }
 
+    @Test void deferredStateIsIndependentSupportsRestoreUndoAndLegacyV2Compatibility() throws Exception {
+        var input = new AtomicReference<>(snapshot(
+                activity("a1", "Research item", 0),
+                activity("a2", "Misc chat", 1),
+                activity("a3", "Later review", 2)));
+        // Legacy v2 UserState JSON without deferredActivities must deserialize cleanly
+        Path dbPath = root.resolve("legacy-v2.db");
+        try (var store = new OntologyStore(dbPath)) {
+            try (var c = DriverManager.getConnection("jdbc:sqlite:" + dbPath); var sql = c.createStatement()) {
+                sql.executeUpdate("UPDATE user_state SET body='{\"entities\":{},\"decisions\":{},\"redirects\":{},\"dismissedActivities\":[],\"preferences\":[]}' WHERE id=1");
+            }
+            assertTrue(store.users().deferredActivities().isEmpty());
+        }
+        try (var s = new OntologyService(new OntologyStore(dbPath), input::get)) {
+            assertEquals(3, s.workspace().pendingCount());
+            assertEquals(0, s.workspace().deferredCount());
+
+            BatchResult batch = s.applyBatch(new BatchPlan(List.of(), List.of(), List.of(
+                    new ActivityDecision("a2", "dismiss", ""),
+                    new ActivityDecision("a3", "defer", "")), List.of()));
+            assertEquals(1, batch.dismissedCount());
+            assertEquals(1, batch.deferredCount());
+
+            WorkspaceView after = s.workspace();
+            assertEquals(1, after.pendingCount());
+            assertEquals(1, after.dismissedCount());
+            assertEquals(1, after.deferredCount());
+            assertEquals("deferred", s.detail("a3", null, null, 0, 10).classification());
+            assertEquals(1, search(s, "activity", null, true).total());
+
+            // Undo rolls back deferred state
+            s.undoBatch(batch.undoToken());
+            assertEquals(3, s.workspace().pendingCount());
+            assertEquals(0, s.workspace().deferredCount());
+
+            // Re-defer, verify conflict on undo after restoreAllDeferred
+            BatchResult second = s.applyBatch(new BatchPlan(List.of(), List.of(),
+                    List.of(new ActivityDecision("a3", "defer", "")), List.of()));
+            assertEquals(1, s.workspace().deferredCount());
+            assertEquals(1, s.restoreAllDeferred());
+            assertEquals(0, s.workspace().deferredCount());
+            assertEquals(3, s.workspace().pendingCount());
+            assertThrows(UndoConflictException.class, () -> s.undoBatch(second.undoToken()));
+
+            // Defer clears dismissed and assign clears deferred
+            s.setActivityDismissed("a2", true);
+            s.setActivityDeferred("a2", true);
+            assertEquals(0, s.workspace().dismissedCount());
+            assertEquals(1, s.workspace().deferredCount());
+            Entity p = s.saveEntity(null, "project", "AlphaProject", "", List.of());
+            s.assignActivity("a2", p.id());
+            assertEquals(0, s.workspace().deferredCount());
+        }
+    }
+
+    @Test void highConfidenceInferredPreviewAndConfirmRespectsLengthAmbiguityAndRejections() {
+        Entity descMatched = new Entity("h6", "activity", "梳理构建脚本", "围绕 self-analyst 打包流程整理文档",
+                List.of(), "wiki", "entry:h6",
+                start.plusSeconds(5 * 86400L), start.plusSeconds(5 * 86400L + 3600),
+                List.of(new Evidence("wiki:h6/f1", "梳理构建脚本", true)), Map.of("periodMeaning", "summary-period"));
+        var input = new AtomicReference<>(snapshot(
+                activity("h1", "Working on SelfAnalyst backend", 0),
+                activity("h2", "Checking AI notes", 1),
+                activity("h3", "SelfAnalyst and OtherProj overlap", 2),
+                activity("h4", "SelfAnalyst rejected item", 3),
+                activity("h5", "正在优化核心索引", 4),
+                descMatched));
+        try (var s = service(input)) {
+            Entity sa = s.saveEntity(null, "project", "SelfAnalyst", "", List.of("self-analyst"));
+            s.saveEntity(null, "project", "ShortAlias", "", List.of("AI"));
+            s.saveEntity(null, "project", "OtherProj", "", List.of());
+            Entity zh = s.saveEntity(null, "project", "核心索引", "", List.of());
+            s.decide("h4", "relatedTo", sa.id(), "reject");
+
+            assertTrue(Ontology.isHighConfidenceAlias("SelfAnalyst"));
+            assertTrue(Ontology.isHighConfidenceAlias("核心"));
+            assertFalse(Ontology.isHighConfidenceAlias("AI"));
+            assertFalse(Ontology.isHighConfidenceAlias("心"));
+
+            // Only h1, h6 (SelfAnalyst via name & alias in description) and h5 (核心索引) qualify;
+            // h2 is short ASCII alias, h3 is ambiguous, h4 is rejected
+            assertEquals(3, s.workspace().highConfidenceInferredCount());
+            HighConfidencePreview preview = s.previewHighConfidenceInferred();
+            assertEquals(3, preview.totalActivities());
+            assertEquals(2, preview.groups().size());
+
+            HighConfidenceGroup saGroup = preview.groups().stream()
+                    .filter(g -> g.projectId().equals(sa.id())).findFirst().orElseThrow();
+            assertEquals(2, saGroup.totalCount());
+            assertEquals(2, saGroup.sampleActivities().size());
+            assertTrue(saGroup.matchedTerms().containsAll(List.of("SelfAnalyst", "self-analyst")));
+            assertEquals("SelfAnalyst", saGroup.matchedTermByActivityId().get("h1"));
+            assertEquals("self-analyst", saGroup.matchedTermByActivityId().get("h6"));
+
+            HighConfidenceGroup zhGroup = preview.groups().stream()
+                    .filter(g -> g.projectId().equals(zh.id())).findFirst().orElseThrow();
+            assertEquals(1, zhGroup.totalCount());
+            assertEquals(List.of("核心索引"), zhGroup.matchedTerms());
+            assertEquals("核心索引", zhGroup.matchedTermByActivityId().get("h5"));
+
+            // Confirming only one project leaves the other project untouched
+            BatchResult partial = s.confirmHighConfidenceInferred(List.of(sa.id()));
+            assertEquals(2, partial.assignedCount());
+            assertEquals(1, s.workspace().highConfidenceInferredCount());
+
+            // Undo restores them cleanly
+            s.undoBatch(partial.undoToken());
+            assertEquals(3, s.workspace().highConfidenceInferredCount());
+
+            // Confirming both clears all high-confidence items
+            BatchResult confirmed = s.confirmHighConfidenceInferred(List.of(sa.id(), zh.id()));
+            assertEquals(3, confirmed.assignedCount());
+            assertEquals(0, s.workspace().highConfidenceInferredCount());
+
+            // Undo restores them cleanly
+            s.undoBatch(confirmed.undoToken());
+            assertEquals(3, s.workspace().highConfidenceInferredCount());
+        }
+    }
+
 }

@@ -79,7 +79,6 @@ final class ClosedSummaryHistory {
     private boolean children(WikiPeriod parent) {
         WikiLevel child = switch (parent.level()) {
             case DAY -> WikiLevel.HALF_DAY;
-            case HALF_DAY -> WikiLevel.HOUR;
             default -> null;
         };
         if (child == null) return true;

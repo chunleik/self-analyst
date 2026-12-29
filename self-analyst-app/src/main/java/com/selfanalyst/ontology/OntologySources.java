@@ -44,18 +44,12 @@ public final class OntologySources implements Supplier<Snapshot> {
         else {
             List<WikiEntry> fetched = wiki.ontologySnapshot(ENTRY_LIMIT + 1);
             List<WikiEntry> entries = fetched.stream().limit(ENTRY_LIMIT)
-                    .sorted(Comparator.comparing(WikiEntry::level).thenComparing(WikiEntry::periodStart)).toList();
-            List<WikiEntry> selected = new ArrayList<>();
+                    .filter(entry -> entry.level() == WikiLevel.DAY)
+                    .sorted(Comparator.comparing(WikiEntry::periodStart)).toList();
             int omitted = 0, filtered = 0;
             boolean entityLimit = false;
             for (WikiEntry entry : entries) {
                 if (entities.size() + 13 > ENTITY_LIMIT || assertions.size() + 12 > ASSERTION_LIMIT) { entityLimit = true; break; }
-                // Prefer finer summaries; report every suppressed coarse entry as omitted coverage.
-                if (selected.stream().anyMatch(fine -> fine.level().ordinal() < entry.level().ordinal()
-                        && fine.periodStart().isBefore(entry.periodEnd()) && fine.periodEnd().isAfter(entry.periodStart()))) {
-                    omitted++; continue;
-                }
-                boolean used = false;
                 for (var task : entry.taskSegments()) {
                     if (entities.size() + 13 > ENTITY_LIMIT || assertions.size() + 12 > ASSERTION_LIMIT) { entityLimit = true; break; }
                     if (!safe(privacy, task.title()) || !safe(privacy, task.summary()) || task.apps().stream().anyMatch(privacy::excludedApp)) { filtered++; continue; }
@@ -71,7 +65,7 @@ public final class OntologySources implements Supplier<Snapshot> {
                     attrs.put("evidenceOmitted", Integer.toString(Math.max(0, task.evidenceFactIds().size() - 12)));
                     Entity activity = new Entity(activityId, "activity", title, clean(privacy, task.summary(), 2000), List.of(), "wiki",
                             clip(entry.id(), 512), entry.periodStart(), entry.periodEnd(), evidence, attrs);
-                    entities.put(activityId, activity); used = true;
+                    entities.put(activityId, activity);
                     // Deduplicate apps and cap independently, keeping snapshot size bounded.
                     for (String app : task.apps().stream().filter(Objects::nonNull).distinct().limit(12).toList()) {
                         if (!safe(privacy, app) || app.isBlank()) continue;
@@ -82,7 +76,6 @@ public final class OntologySources implements Supplier<Snapshot> {
                                 entry.periodStart(), entry.periodEnd(), evidence));
                     }
                 }
-                if (used) selected.add(entry);
             }
             coverage.put("wiki", fetched.size() > ENTRY_LIMIT || entityLimit ? "truncated" : "current");
             coverage.put("entryLimit", Integer.toString(ENTRY_LIMIT));

@@ -32,8 +32,8 @@ Rust UIAutomation（临时树） ──┼─> TitleCapture ─> 内容事件 v2
 | `self-analyst-events` | 嵌入式事件服务、SQLite 事件存储、内容事件策略和迁移 |
 | `self-analyst-content` | 前台窗口查询、UIA 临时读取、标题候选提取和 heartbeat |
 | `self-analyst-file` | 文件监控及文件名、路径、大小、创建/修改时间等元数据；除解析 `.gitignore` 过滤规则外禁止读取正文 |
-| `self-analyst-wiki` | 按小时、半天、日、周、双周和月聚合标题事实，维护摘要、生成账本与派生索引 |
-| `self-analyst-ontology` | 本地知识实体、关系、纠错与来源投影 |
+| `self-analyst-wiki` | 按半天、日、周和月聚合标题事实（`HALF_DAY` 为直读合并事件的叶子层），维护摘要、生成账本与派生索引；已退役 `HOUR` / `BIWEEK` |
+| `self-analyst-ontology` | 本地知识实体、关系、纠错、暂留、离线高置信度确认与 `DAY` 级来源投影 |
 | `self-analyst-app` | 生命周期、配置、Agent、桌面 REST/SSE 与静态 UI |
 | `self-analyst-mail` | 固定邮箱预设、有界 IMAP 读取、草稿和受批准的 SMTP |
 | `self-analyst-axsidecar` | OS 无障碍树查询协议；失败返回空，不负责持久化 |
@@ -326,13 +326,13 @@ Node、Java、Rust、可视检查及 Windows 发布检查应分别记录结果�
 
 `self-analyst-ontology` 提供类型化实体、关系白名单、用户决定、SQLite 持久化和有界查询。`ontology.db`
 以独立记录保存用户实体/别名/合并/纠错和可替换来源投影，事务写入并拒绝未知版本与损坏格式。
-`OntologySources` 在 app 内通过 Wiki 独立只读连接与受控记忆快照构建当前来源，不依赖 LLM、embedding
-或文件正文。查询前刷新来源，来源失效不再返回旧正文。细粒度优先与来源处理上限均返回覆盖说明。
+`OntologySources` 在 app 内通过 Wiki 独立只读连接（仅投影当前口径 `DAY` 级已完成条目）与受控记忆快照构建当前来源，不依赖 LLM、embedding
+或文件正文。查询前刷新来源，来源失效不再返回旧正文。来源处理上限返回覆盖说明。
 
-DesktopServer 创建本体服务，注册 `/desktop/ontology` 的受认证 API 和 Agent 只读工具；当前 toolkit
+DesktopServer 创建本体服务，注册 `/desktop/ontology` 的受认证 API（含离线高置信度推断预览/批量确认、暂留与一键恢复、手动按规则批量预整理）和 Agent 只读工具；当前 toolkit
 与后续模型模板同步注册。AppSession 在关闭来源存储前关闭本体，初始化失败只禁用本体。桌面知识页
-提供项目/主题管理、关系纠错、证据查看和重建。活动周期不得当作任务持续时间或相加为项目耗时。
-本体用户决定属于备份内容，重建不能通过删除整个数据库实现。详见[个人知识指南](personal-ontology.md)。
+以单栏内联「AI 智能整理」承载预聚类会话澄清、全量历史扇出预览、暂留管理、离线高置信度确认及规则批量预整理。活动周期不得当作任务持续时间或相加为项目耗时。
+本体用户决定（含折叠与暂留）属于备份内容，重建不能通过删除整个数据库实现。详见[个人知识指南](personal-ontology.md)。
 
 ## 11. MCP 与进程内邮箱
 

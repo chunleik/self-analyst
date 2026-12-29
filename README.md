@@ -36,8 +36,7 @@ These features are **not included in the v0.6.1 download**.
 - **[Scheduled tasks](openspec/specs/scheduled-tasks/spec.md)** — Try “Summarize my work every
   Friday at 5 PM.” Confirm the schedule and keep the app running to receive results in chat.
   External MCP tools require approval per task. Unattended runs cannot access mail or use write tools.
-- **[Knowledge](docs/personal-ontology.md)** — Use the inline AI Organizer to answer a few questions,
-  group pending activities into projects, manage learned rules, and preview or undo batches. The tab is hidden by default.
+- **[Knowledge](docs/personal-ontology.md)** — Use the inline AI Organizer over `DAY`-level summaries with deterministic pre-clustering and full-history fan-out, offline high-confidence confirmation, manual rule-based batch pre-organization, and persistent deferred items; all batches can be previewed and undone. The tab is hidden by default.
   Select **Show Knowledge tab** in **Settings → Advanced configuration** or set `desktop.knowledge.enabled = true`.
 
 ## Quick start
@@ -59,7 +58,9 @@ The optional generation test consumes service usage. See [model settings](docs/l
 
 > **Before upgrading**, quit the app and [back up your data](docs/runtime-storage.md).
 > Both packages default to `%LOCALAPPDATA%\com.selfanalyst.desktop`. Migrating an older Wiki
-> database to schema 5 prevents older versions from opening it. Keep a compatible backup for downgrades.
+> database to schema 6 (keeping only `HALF_DAY`/`DAY`/`WEEK`/`MONTH` active levels with a verified
+> `llm-wiki.db.before-level-prune-v6.bak` backup) prevents older versions from opening it. Keep a
+> compatible backup for downgrades.
 
 ## Privacy and data boundaries
 

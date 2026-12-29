@@ -29,8 +29,10 @@ class WikiWorkerTest {
         awDatabase = new Database(dir.resolve("events"));
         var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
         Instant start = Instant.parse("2026-09-21T04:00:00Z");
-        var first = entry("first", WikiLevel.HOUR, start, start.plusSeconds(3600), WikiStatus.PENDING);
-        var next = entry("next", WikiLevel.HOUR, start.plusSeconds(3600), start.plusSeconds(7200), WikiStatus.PENDING);
+        Instant noon = Instant.parse("2026-09-21T12:00:00Z");
+        Instant end = Instant.parse("2026-09-22T04:00:00Z");
+        var first = entry("first", WikiLevel.HALF_DAY, start, noon, WikiStatus.PENDING);
+        var next = entry("next", WikiLevel.HALF_DAY, noon, end, WikiStatus.PENDING);
         store.upsert(first); store.upsert(next);
         String host = java.net.InetAddress.getLocalHost().getHostName();
         for (var entry : List.of(first, next)) {
@@ -53,7 +55,7 @@ class WikiWorkerTest {
         };
         // The worker's supplied snapshot must override the builder's fixed policy.
         worker = new WikiWorker(store, new WikiFactBuilder(events, 24000), summarizer, ZoneId.of("UTC"),
-                Duration.ofSeconds(5), 3600, false, null, () -> start.plusSeconds(7200),
+                Duration.ofSeconds(5), 3600, false, null, () -> end,
                 () -> { reads.incrementAndGet(); return policy.get(); });
         Method process = WikiWorker.class.getDeclaredMethod("processEntry", WikiEntry.class);
         process.setAccessible(true);
@@ -75,14 +77,16 @@ class WikiWorkerTest {
         store = new WikiStore(dir.resolve("wiki.db"));
         awDatabase = new Database(dir.resolve("events"));
         var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
-        Instant now = Instant.parse("2026-09-21T05:00:00Z");
-        var exhausted = entry("exhausted", WikiLevel.HOUR, now.minusSeconds(3600), now, WikiStatus.PENDING);
-        var ready = entry("ready", WikiLevel.HOUR, now.minusSeconds(7200), now.minusSeconds(3600), WikiStatus.PENDING);
+        Instant now = Instant.parse("2026-09-21T12:00:00Z");
+        Instant morningStart = Instant.parse("2026-09-21T04:00:00Z");
+        Instant prevNoon = Instant.parse("2026-09-20T12:00:00Z");
+        var exhausted = entry("exhausted", WikiLevel.HALF_DAY, morningStart, now, WikiStatus.PENDING);
+        var ready = entry("ready", WikiLevel.HALF_DAY, prevNoon, morningStart, WikiStatus.PENDING);
         store.upsert(exhausted); store.upsert(ready);
         String bucket = "watcher-window_" + java.net.InetAddress.getLocalHost().getHostName();
-        events.insertEvent(bucket, new com.selfanalyst.events.model.Event(now.minusSeconds(1800), 60, Map.of("app", "Editor", "title", "Order module")));
-        events.insertEvent(bucket, new com.selfanalyst.events.model.Event(now.minusSeconds(5400), 60, Map.of("app", "Editor", "title", "Order docs")));
-        var period = new WikiPeriod(WikiLevel.HOUR, exhausted.periodStart(), exhausted.periodEnd(), "UTC");
+        events.insertEvent(bucket, new com.selfanalyst.events.model.Event(morningStart.plusSeconds(1800), 60, Map.of("app", "Editor", "title", "Order module")));
+        events.insertEvent(bucket, new com.selfanalyst.events.model.Event(prevNoon.plusSeconds(1800), 60, Map.of("app", "Editor", "title", "Order docs")));
+        var period = new WikiPeriod(WikiLevel.HALF_DAY, exhausted.periodStart(), exhausted.periodEnd(), "UTC");
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         try (var ledger = new WikiGenerationStore(dir.resolve("generation.db"))) {
             var limits = new WikiGenerationStore.BudgetLimits(1, 1_000_000);
@@ -92,18 +96,18 @@ class WikiWorkerTest {
             worker = new WikiWorker(store, new WikiFactBuilder(events, 24000), pipeline, ZoneId.of("UTC"),
                     Duration.ofSeconds(5), 3600, false, null, () -> now);
             worker.start(); worker.processOneRound();
-            var paused = store.query(exhausted.periodStart(), now, WikiLevel.HOUR).getFirst();
+            var paused = store.query(exhausted.periodStart(), now, WikiLevel.HALF_DAY).getFirst();
             assertEquals("period_budget", WikiGenerationProgress.state(paused));
             assertEquals(0, paused.retryCount()); assertEquals(0, calls.get());
             worker.processOneRound();
-            assertEquals(WikiStatus.SUMMARIZED, store.query(ready.periodStart(), ready.periodEnd(), WikiLevel.HOUR).getFirst().status());
+            assertEquals(WikiStatus.SUMMARIZED, store.query(ready.periodStart(), ready.periodEnd(), WikiLevel.HALF_DAY).getFirst().status());
             assertEquals(1, calls.get());
             worker.shutdown();
             pipeline = workerPipeline(ledger, new WikiGenerationStore.BudgetLimits(2, 1_000_000), calls);
             worker = new WikiWorker(store, new WikiFactBuilder(events, 24000), pipeline, ZoneId.of("UTC"),
                     Duration.ofSeconds(5), 3600, false, null, () -> now);
             worker.start(); worker.processOneRound();
-            assertEquals(WikiStatus.SUMMARIZED, store.query(exhausted.periodStart(), now, WikiLevel.HOUR).getFirst().status());
+            assertEquals(WikiStatus.SUMMARIZED, store.query(exhausted.periodStart(), now, WikiLevel.HALF_DAY).getFirst().status());
             assertEquals(2, ledger.snapshot(WikiGenerationStore.periodKey(period)).calls());
         }
     }
@@ -112,9 +116,10 @@ class WikiWorkerTest {
     void configurationPauseWaitsForRevisionRatherThanRepeatedPaidCalls(@TempDir Path dir) throws Exception {
         store = new WikiStore(dir.resolve("wiki.db")); awDatabase = new Database(dir.resolve("events"));
         var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
-        Instant now = Instant.parse("2026-09-21T05:00:00Z");
+        Instant start = Instant.parse("2026-09-21T04:00:00Z");
+        Instant now = Instant.parse("2026-09-21T12:00:00Z");
         String bucket = "watcher-window_" + java.net.InetAddress.getLocalHost().getHostName();
-        events.insertEvent(bucket, new com.selfanalyst.events.model.Event(now.minusSeconds(1800), 60, Map.of("app", "Editor", "title", "Order module")));
+        events.insertEvent(bucket, new com.selfanalyst.events.model.Event(start.plusSeconds(1800), 60, Map.of("app", "Editor", "title", "Order module")));
         var revision = new java.util.concurrent.atomic.AtomicInteger();
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         try (var ledger = new WikiGenerationStore(dir.resolve("generation.db"))) {
@@ -129,10 +134,10 @@ class WikiWorkerTest {
                     Duration.ofSeconds(5), 3600, false, null, () -> now);
             worker.start(); worker.processOneRound(); worker.processOneRound();
             assertEquals(0, calls.get());
-            assertEquals("configuration", WikiGenerationProgress.state(store.query(now.minusSeconds(3600), now, WikiLevel.HOUR).getFirst()));
+            assertEquals("configuration", WikiGenerationProgress.state(store.query(start, now, WikiLevel.HALF_DAY).getFirst()));
             revision.incrementAndGet(); worker.processOneRound();
             assertEquals(1, calls.get());
-            assertEquals(WikiStatus.SUMMARIZED, store.query(now.minusSeconds(3600), now, WikiLevel.HOUR).getFirst().status());
+            assertEquals(WikiStatus.SUMMARIZED, store.query(start, now, WikiLevel.HALF_DAY).getFirst().status());
         }
     }
 
@@ -140,9 +145,12 @@ class WikiWorkerTest {
     void configurationChangedDuringFailingRequestStillWakesPause(@TempDir Path dir) throws Exception {
         store = new WikiStore(dir.resolve("wiki.db")); awDatabase = new Database(dir.resolve("events"));
         var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
-        Instant now = Instant.parse("2026-09-21T05:00:00Z");
+        Instant start = Instant.parse("2026-09-21T04:00:00Z");
+        Instant now = Instant.parse("2026-09-21T12:00:00Z");
+        store.upsert(entry("prev-half", WikiLevel.HALF_DAY,
+                Instant.parse("2026-09-20T12:00:00Z"), start, WikiStatus.SKIPPED));
         events.insertEvent("watcher-window_" + java.net.InetAddress.getLocalHost().getHostName(),
-                new com.selfanalyst.events.model.Event(now.minusSeconds(1800), 60, Map.of("app", "Editor", "title", "Order module")));
+                new com.selfanalyst.events.model.Event(start.plusSeconds(1800), 60, Map.of("app", "Editor", "title", "Order module")));
         var revision = new java.util.concurrent.atomic.AtomicInteger();
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         try (var ledger = new WikiGenerationStore(dir.resolve("generation.db"))) {
@@ -163,10 +171,10 @@ class WikiWorkerTest {
             worker = new WikiWorker(store, new WikiFactBuilder(events, 24000), pipeline, ZoneId.of("UTC"),
                     Duration.ofSeconds(5), 3600, false, null, () -> now);
             worker.start(); worker.processOneRound();
-            assertEquals("configuration", WikiGenerationProgress.state(store.query(now.minusSeconds(3600), now, WikiLevel.HOUR).getFirst()));
+            assertEquals("configuration", WikiGenerationProgress.state(store.query(start, now, WikiLevel.HALF_DAY).getFirst()));
             worker.processOneRound();
             assertEquals(2, calls.get());
-            assertEquals(WikiStatus.SUMMARIZED, store.query(now.minusSeconds(3600), now, WikiLevel.HOUR).getFirst().status());
+            assertEquals(WikiStatus.SUMMARIZED, store.query(start, now, WikiLevel.HALF_DAY).getFirst().status());
         }
     }
 
@@ -181,13 +189,14 @@ class WikiWorkerTest {
         };
         awDatabase = new Database(dir.resolve("events"));
         var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
-        Instant now = Instant.parse("2026-09-21T05:00:00Z");
-        var paused = entry("paused", WikiLevel.HOUR, now.minusSeconds(3600), now, WikiStatus.PENDING);
+        Instant start = Instant.parse("2026-09-21T04:00:00Z");
+        Instant now = Instant.parse("2026-09-21T12:00:00Z");
+        var paused = entry("paused", WikiLevel.HALF_DAY, start, now, WikiStatus.PENDING);
         store.upsert(paused);
         store.markGenerationFailure(paused, null, Map.of("state", "period_budget"),
                 Instant.parse("9999-12-31T00:00:00Z"), false);
         events.insertEvent("watcher-window_" + java.net.InetAddress.getLocalHost().getHostName(),
-                new com.selfanalyst.events.model.Event(now.minusSeconds(1800), 60, Map.of("app", "Editor", "title", "Order module")));
+                new com.selfanalyst.events.model.Event(start.plusSeconds(1800), 60, Map.of("app", "Editor", "title", "Order module")));
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         try (var ledger = new WikiGenerationStore(dir.resolve("generation.db"))) {
             worker = new WikiWorker(store, new WikiFactBuilder(events, 24000),
@@ -197,7 +206,7 @@ class WikiWorkerTest {
             assertEquals(0, calls.get());
             worker.processOneRound();
             assertEquals(1, calls.get());
-            assertEquals(WikiStatus.SUMMARIZED, store.query(now.minusSeconds(3600), now, WikiLevel.HOUR).getFirst().status());
+            assertEquals(WikiStatus.SUMMARIZED, store.query(start, now, WikiLevel.HALF_DAY).getFirst().status());
         }
     }
 
@@ -214,9 +223,12 @@ class WikiWorkerTest {
         };
         awDatabase = new Database(dir.resolve("events"));
         var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
-        Instant now = Instant.parse("2026-09-21T05:00:00Z");
+        Instant start = Instant.parse("2026-09-21T04:00:00Z");
+        Instant now = Instant.parse("2026-09-21T12:00:00Z");
+        store.upsert(entry("prev-half", WikiLevel.HALF_DAY,
+                Instant.parse("2026-09-20T12:00:00Z"), start, WikiStatus.SKIPPED));
         events.insertEvent("watcher-window_" + java.net.InetAddress.getLocalHost().getHostName(),
-                new com.selfanalyst.events.model.Event(now.minusSeconds(1800), 60, Map.of("app", "Editor", "title", "Order module")));
+                new com.selfanalyst.events.model.Event(start.plusSeconds(1800), 60, Map.of("app", "Editor", "title", "Order module")));
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         var clock = new AtomicReference<>(now);
         try (var ledger = new WikiGenerationStore(dir.resolve("generation.db"))) {
@@ -224,9 +236,9 @@ class WikiWorkerTest {
                     workerPipeline(ledger, new WikiGenerationStore.BudgetLimits(1, 1_000_000), calls), ZoneId.of("UTC"),
                     Duration.ofSeconds(5), 3600, false, null, clock::get);
             worker.start(); worker.processOneRound();
-            assertEquals("publish_failed", WikiGenerationProgress.state(store.query(now.minusSeconds(3600), now, WikiLevel.HOUR).getFirst()));
+            assertEquals("publish_failed", WikiGenerationProgress.state(store.query(start, now, WikiLevel.HALF_DAY).getFirst()));
             clock.set(now.plusSeconds(121)); worker.processOneRound();
-            var recovered = store.query(now.minusSeconds(3600), now, WikiLevel.HOUR).getFirst();
+            var recovered = store.query(start, now, WikiLevel.HALF_DAY).getFirst();
             assertEquals(WikiStatus.SUMMARIZED, recovered.status()); assertEquals(1, calls.get());
             org.junit.jupiter.api.Assertions.assertNull(recovered.lastError());
         }
@@ -249,10 +261,11 @@ class WikiWorkerTest {
         store = new WikiStore(dir.resolve("llm-wiki.db"));
         awDatabase = new Database(dir.resolve("events"));
         EventStore events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
-        Instant now = Instant.parse("2026-09-21T05:00:00Z");
+        Instant start = Instant.parse("2026-09-21T04:00:00Z");
+        Instant now = Instant.parse("2026-09-21T12:00:00Z");
         String host = java.net.InetAddress.getLocalHost().getHostName();
         events.insertEvent("watcher-window_" + host, new com.selfanalyst.events.model.Event(
-                now.minusSeconds(1800), 60, Map.of("app", "Editor", "title", "Database module")));
+                start.plusSeconds(1800), 60, Map.of("app", "Editor", "title", "Database module")));
         java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
         worker = new WikiWorker(store, new WikiFactBuilder(events, 24000), new WikiSummarizer(prompt -> {
             calls.incrementAndGet();
@@ -261,7 +274,7 @@ class WikiWorkerTest {
         worker.start();
         worker.processOneRound();
         assertEquals(1, calls.get());
-        WikiEntry entry = store.query(now.minusSeconds(3600), now, WikiLevel.HOUR).getFirst();
+        WikiEntry entry = store.query(start, now, WikiLevel.HALF_DAY).getFirst();
         assertEquals(WikiStatus.FAILED, entry.status());
         assertEquals("WIKI_NARRATIVE_STATISTICS:summary", entry.lastError());
         org.junit.jupiter.api.Assertions.assertNull(entry.summary());
@@ -269,22 +282,22 @@ class WikiWorkerTest {
     }
 
     @Test
-    void afkOnlyAndNoiseOnlyHoursCompleteLocallyWithoutAModelCall(@TempDir Path dir) throws Exception {
+    void afkOnlyAndNoiseOnlyHalfDaysCompleteLocallyWithoutAModelCall(@TempDir Path dir) throws Exception {
         store = new WikiStore(dir.resolve("wiki.db"));
         awDatabase = new Database(dir.resolve("events"));
         var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
-        Instant emptyStart = Instant.parse("2026-09-21T03:00:00Z");
-        Instant afkStart = emptyStart.plusSeconds(3600);
-        Instant noiseStart = afkStart.plusSeconds(3600);
-        Instant now = noiseStart.plusSeconds(3600);
+        Instant emptyStart = Instant.parse("2026-09-20T04:00:00Z");
+        Instant afkStart = Instant.parse("2026-09-20T12:00:00Z");
+        Instant noiseStart = Instant.parse("2026-09-21T04:00:00Z");
+        Instant now = Instant.parse("2026-09-21T12:00:00Z");
         String host = java.net.InetAddress.getLocalHost().getHostName();
         events.insertEvent("watcher-afk_" + host, new com.selfanalyst.events.model.Event(
                 afkStart.plusSeconds(30), 3000, Map.of("status", "afk")));
         events.insertEvent("watcher-window_" + host, new com.selfanalyst.events.model.Event(
                 noiseStart.plusSeconds(20), 180, Map.of("app", "LockApp.exe", "title", "Windows 默认锁屏界面")));
-        store.upsert(entry("empty", WikiLevel.HOUR, emptyStart, afkStart, WikiStatus.PENDING));
-        store.upsert(entry("afk", WikiLevel.HOUR, afkStart, noiseStart, WikiStatus.PENDING));
-        store.upsert(entry("noise", WikiLevel.HOUR, noiseStart, now, WikiStatus.PENDING));
+        store.upsert(entry("empty", WikiLevel.HALF_DAY, emptyStart, afkStart, WikiStatus.PENDING));
+        store.upsert(entry("afk", WikiLevel.HALF_DAY, afkStart, noiseStart, WikiStatus.PENDING));
+        store.upsert(entry("noise", WikiLevel.HALF_DAY, noiseStart, now, WikiStatus.PENDING));
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         try (var ledger = new WikiGenerationStore(dir.resolve("generation.db"))) {
             var pipeline = workerPipeline(ledger, WikiGenerationStore.BudgetLimits.defaults(), calls);
@@ -292,9 +305,9 @@ class WikiWorkerTest {
                     Duration.ofSeconds(5), 3600, false, null, () -> now);
             worker.start();
             for (int round = 0; round < 6; round++) worker.processOneRound();
-            WikiEntry skipped = store.query(emptyStart, afkStart, WikiLevel.HOUR).getFirst();
-            WikiEntry afk = store.query(afkStart, noiseStart, WikiLevel.HOUR).getFirst();
-            WikiEntry noise = store.query(noiseStart, now, WikiLevel.HOUR).getFirst();
+            WikiEntry skipped = store.query(emptyStart, afkStart, WikiLevel.HALF_DAY).getFirst();
+            WikiEntry afk = store.query(afkStart, noiseStart, WikiLevel.HALF_DAY).getFirst();
+            WikiEntry noise = store.query(noiseStart, now, WikiLevel.HALF_DAY).getFirst();
             assertEquals(WikiStatus.SKIPPED, skipped.status());
             assertEquals("No events in period", skipped.lastError());
             assertEquals(WikiStatus.SUMMARIZED, afk.status());
@@ -309,9 +322,9 @@ class WikiWorkerTest {
             assertEquals(0, noise.taskSegments().size());
             assertEquals(0, calls.get());
             assertEquals(0, ledger.snapshot(WikiGenerationStore.periodKey(
-                    new WikiPeriod(WikiLevel.HOUR, afkStart, noiseStart, "UTC"))).calls());
+                    new WikiPeriod(WikiLevel.HALF_DAY, afkStart, noiseStart, "UTC"))).calls());
             assertEquals(0, ledger.snapshot(WikiGenerationStore.periodKey(
-                    new WikiPeriod(WikiLevel.HOUR, noiseStart, now, "UTC"))).calls());
+                    new WikiPeriod(WikiLevel.HALF_DAY, noiseStart, now, "UTC"))).calls());
         }
     }
 
@@ -320,10 +333,11 @@ class WikiWorkerTest {
         store = new WikiStore(dir.resolve("llm-wiki.db"));
         awDatabase = new Database(dir.resolve("events"));
         EventStore events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
-        Instant now = Instant.parse("2026-09-21T05:00:00Z");
+        Instant start = Instant.parse("2026-09-21T04:00:00Z");
+        Instant now = Instant.parse("2026-09-21T12:00:00Z");
         String host = java.net.InetAddress.getLocalHost().getHostName();
         events.insertEvent("watcher-content_" + host, new com.selfanalyst.events.model.Event(
-                now.minusSeconds(1800), 30, Map.of("schema_version", 2, "app", "Editor", "title", "Notes",
+                start.plusSeconds(1800), 30, Map.of("schema_version", 2, "app", "Editor", "title", "Notes",
                 "title_source", "window", "uia_chars", 0)));
         java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
         worker = new WikiWorker(store, new WikiFactBuilder(events, 20), new WikiSummarizer(prompt -> {
@@ -334,7 +348,7 @@ class WikiWorkerTest {
         worker.start();
         worker.processOneRound();
         assertEquals(1, calls.get());
-        assertEquals(WikiStatus.SUMMARIZED, store.query(now.minusSeconds(3600), now, WikiLevel.HOUR).getFirst().status());
+        assertEquals(WikiStatus.SUMMARIZED, store.query(start, now, WikiLevel.HALF_DAY).getFirst().status());
     }
 
     @Test
@@ -391,20 +405,21 @@ class WikiWorkerTest {
                 false, null, now::get);
 
         worker.start();
-        now.set(Instant.parse("2026-08-20T03:05:00Z"));
+        now.set(Instant.parse("2026-08-20T12:05:00Z"));
         worker.processOneRound();
 
-        Instant expectedEnd = Instant.parse("2026-08-20T03:00:00Z");
-        assertFalse(store.query(expectedEnd.minus(1, ChronoUnit.HOURS),
-                        expectedEnd, WikiLevel.HOUR).isEmpty(),
-                "a running worker must discover completed periods even when history backfill is off");
+        assertFalse(store.query(Instant.parse("2026-08-20T04:00:00Z"),
+                        Instant.parse("2026-08-20T12:00:00Z"), WikiLevel.HALF_DAY).isEmpty(),
+                "a running worker must discover completed half-day periods even when history backfill is off");
+        assertTrue(store.query(null, null, WikiLevel.HOUR).isEmpty(),
+                "retired HOUR periods must never be enqueued");
         assertFalse(store.query(null, null, null).stream()
                         .anyMatch(entry -> entry.periodEnd().isAfter(now.get())),
                 "the injected current time must be the completion cutoff for every level");
     }
 
     @Test
-    void delayedRoundCatchesUpEveryCompletedHourExactlyOnce(@TempDir Path dir) {
+    void delayedRoundCatchesUpEveryCompletedHalfDayExactlyOnce(@TempDir Path dir) {
         store = new WikiStore(dir.resolve("llm-wiki.db"));
         awDatabase = new Database(dir.resolve("events"));
         EventStore eventStore = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
@@ -413,24 +428,24 @@ class WikiWorkerTest {
             throw new AssertionError("empty periods must be skipped without calling the LLM");
         });
         AtomicReference<Instant> now = new AtomicReference<>(
-                Instant.parse("2026-08-20T00:30:00Z"));
+                Instant.parse("2026-08-19T12:30:00Z"));
         worker = new WikiWorker(store, factBuilder, summarizer,
                 ZoneId.of("UTC"), Duration.ofSeconds(5), 3_600,
                 false, null, now::get);
 
         worker.start();
-        now.set(Instant.parse("2026-08-20T03:05:00Z"));
+        now.set(Instant.parse("2026-08-20T12:05:00Z"));
         worker.processOneRound();
         worker.processOneRound();
 
-        assertEquals(4, store.query(
-                Instant.parse("2026-08-19T23:00:00Z"),
-                Instant.parse("2026-08-20T03:00:00Z"), WikiLevel.HOUR).size(),
-                "a delayed round must catch up all closed hours without duplicating them");
+        assertEquals(2, store.query(
+                Instant.parse("2026-08-19T12:00:00Z"),
+                Instant.parse("2026-08-20T12:00:00Z"), WikiLevel.HALF_DAY).size(),
+                "a delayed round must catch up all closed half-days without duplicating them");
     }
 
     @Test
-    void halfDayWaitsForHoursAndDoesNotReadRawTitles(@TempDir Path dir) throws Exception {
+    void halfDayReadsRawTitlesDirectlyWithoutWaitingForHours(@TempDir Path dir) throws Exception {
         store = new WikiStore(dir.resolve("wiki.db"));
         awDatabase = new Database(dir.resolve("events"));
         var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
@@ -442,12 +457,12 @@ class WikiWorkerTest {
         store.upsert(entry("half", WikiLevel.HALF_DAY, start, noon, WikiStatus.PENDING));
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         worker = new WikiWorker(store, new WikiFactBuilder(events, 24000),
-                new WikiSummarizer(prompt -> { calls.incrementAndGet(); return "{\"summary\":\"x\",\"primaryTask\":\"x\"}"; }),
+                new WikiSummarizer(prompt -> { calls.incrementAndGet(); return WikiSummaryPipelineTest.groundedResponse(prompt); }),
                 ZoneId.of("UTC"), Duration.ofSeconds(5), 3600, false, null, () -> noon);
         worker.start();
         worker.processOneRound();
-        assertEquals(WikiStatus.PENDING, store.query(start, noon, WikiLevel.HALF_DAY).getFirst().status());
-        assertEquals(0, calls.get());
+        assertEquals(WikiStatus.SUMMARIZED, store.query(start, noon, WikiLevel.HALF_DAY).getFirst().status());
+        assertEquals(1, calls.get());
     }
 
     @Test
@@ -496,9 +511,9 @@ class WikiWorkerTest {
         worker.processOneRound();
 
         worker.processOneRound(); // Failed background discovery retries on the following round.
-        Instant historicalHour = Instant.parse("2026-08-14T03:00:00Z");
-        assertFalse(store.query(historicalHour, historicalHour.plus(1, ChronoUnit.HOURS),
-                        WikiLevel.HOUR).isEmpty(),
+        Instant historicalHalfDay = Instant.parse("2026-08-14T04:00:00Z");
+        assertFalse(store.query(historicalHalfDay, historicalHalfDay.plus(8, ChronoUnit.HOURS),
+                        WikiLevel.HALF_DAY).isEmpty(),
                 "a transient startup failure must not discard the seven-day backfill window");
     }
 
@@ -558,14 +573,17 @@ class WikiWorkerTest {
                 }), ZoneId.of("UTC"), Duration.ofSeconds(5), 3_600,
                 false, null, now::get);
 
-        store.upsert(entry("recent-hour", WikiLevel.HOUR,
-                Instant.parse("2026-08-20T02:00:00Z"),
-                Instant.parse("2026-08-20T03:00:00Z"), WikiStatus.SKIPPED));
+        store.upsert(entry("prev-half", WikiLevel.HALF_DAY,
+                Instant.parse("2026-08-19T04:00:00Z"),
+                Instant.parse("2026-08-19T12:00:00Z"), WikiStatus.SKIPPED));
+        store.upsert(entry("recent-half", WikiLevel.HALF_DAY,
+                Instant.parse("2026-08-19T12:00:00Z"),
+                Instant.parse("2026-08-20T04:00:00Z"), WikiStatus.SKIPPED));
         Instant weekStart = Instant.parse("2026-08-10T04:00:00Z");
         store.upsert(failedEntry("failed-week", WikiLevel.WEEK, weekStart,
                 weekStart.plus(7, ChronoUnit.DAYS), 0));
-        store.upsert(failedEntry("failed-hour", WikiLevel.HOUR, weekStart,
-                weekStart.plus(1, ChronoUnit.HOURS), 1));
+        store.upsert(failedEntry("failed-half", WikiLevel.HALF_DAY, weekStart,
+                weekStart.plus(8, ChronoUnit.HOURS), 1));
         for (int day = 1; day < 7; day++) {
             Instant start = weekStart.plus(day, ChronoUnit.DAYS);
             store.upsert(summarizedEntry("day-" + day, start,
@@ -575,9 +593,9 @@ class WikiWorkerTest {
         worker.start();
         worker.processOneRound();
 
-        WikiEntry child = store.query(weekStart, weekStart.plus(1, ChronoUnit.HOURS),
-                        WikiLevel.HOUR).stream()
-                .filter(candidate -> candidate.id().equals("failed-hour"))
+        WikiEntry child = store.query(weekStart, weekStart.plus(8, ChronoUnit.HOURS),
+                        WikiLevel.HALF_DAY).stream()
+                .filter(candidate -> candidate.id().equals("failed-half"))
                 .findFirst().orElseThrow();
         assertEquals(WikiStatus.SKIPPED, child.status(),
                 "a retryable child must run even when an incomplete failed parent sorts first");
@@ -617,13 +635,13 @@ class WikiWorkerTest {
         store = new WikiStore(dir.resolve("wiki.db"));
         awDatabase = new Database(dir.resolve("events"));
         var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
-        Instant now = Instant.parse("2026-09-21T05:00:00Z");
-        Instant start = now.minusSeconds(3600);
+        Instant start = Instant.parse("2026-09-21T04:00:00Z");
+        Instant now = Instant.parse("2026-09-21T12:00:00Z");
         String bucket = "watcher-window_" + java.net.InetAddress.getLocalHost().getHostName();
         events.insertEvent(bucket, new com.selfanalyst.events.model.Event(
                 start.plusSeconds(600), 120, Map.of("app", "Editor", "title", "Order module")));
         var started = new java.util.concurrent.CountDownLatch(1);
-        var period = new WikiPeriod(WikiLevel.HOUR, start, now, "UTC");
+        var period = new WikiPeriod(WikiLevel.HALF_DAY, start, now, "UTC");
         try (var ledger = new WikiGenerationStore(dir.resolve("generation.db"))) {
             var pipeline = new WikiSummaryPipeline(() -> new WikiSummaryPipeline.Session() {
                 public String identity() { return "shutdown-test-model"; }
@@ -644,7 +662,7 @@ class WikiWorkerTest {
             assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS));
             worker.shutdown();
             worker = null;
-            WikiEntry entry = store.query(start, now, WikiLevel.HOUR).getFirst();
+            WikiEntry entry = store.query(start, now, WikiLevel.HALF_DAY).getFirst();
             assertEquals(WikiStatus.PENDING, entry.status());
             assertEquals(0, entry.retryCount());
             org.junit.jupiter.api.Assertions.assertNull(entry.nextRetryAt());
@@ -658,11 +676,11 @@ class WikiWorkerTest {
         store = new WikiStore(dir.resolve("wiki.db"));
         awDatabase = new Database(dir.resolve("events"));
         var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
-        Instant now = Instant.parse("2026-09-21T05:00:00Z");
-        Instant start = now.minusSeconds(3600);
+        Instant start = Instant.parse("2026-09-21T04:00:00Z");
+        Instant now = Instant.parse("2026-09-21T12:00:00Z");
         Instant priorRetry = now.minusSeconds(60);
         String priorError = "WIKI_EVIDENCE_UNSUPPORTED_CLAIM:summary";
-        store.upsert(new WikiEntry("failed-hour", WikiLevel.HOUR, start, now, "UTC", WikiStatus.FAILED,
+        store.upsert(new WikiEntry("failed-half", WikiLevel.HALF_DAY, start, now, "UTC", WikiStatus.FAILED,
                 null, null, List.of(), new WikiEntry.WikiMetrics(0, 0, 0, List.of(), Map.of()),
                 List.of(), null, null, 1, priorRetry, priorError,
                 start, start, null));
@@ -690,7 +708,7 @@ class WikiWorkerTest {
             assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS));
             worker.shutdown();
             worker = null;
-            WikiEntry entry = store.query(start, now, WikiLevel.HOUR).getFirst();
+            WikiEntry entry = store.query(start, now, WikiLevel.HALF_DAY).getFirst();
             assertEquals(WikiStatus.FAILED, entry.status());
             assertEquals(1, entry.retryCount());
             assertEquals(priorError, entry.lastError());
@@ -703,8 +721,8 @@ class WikiWorkerTest {
         store = new WikiStore(dir.resolve("wiki.db"));
         awDatabase = new Database(dir.resolve("events"));
         var events = new EventStore(awDatabase, PulseTimeConfig.DEFAULT);
-        Instant now = Instant.parse("2026-09-21T05:00:00Z");
-        Instant start = now.minusSeconds(3600);
+        Instant start = Instant.parse("2026-09-21T04:00:00Z");
+        Instant now = Instant.parse("2026-09-21T12:00:00Z");
         String bucket = "watcher-window_" + java.net.InetAddress.getLocalHost().getHostName();
         events.insertEvent(bucket, new com.selfanalyst.events.model.Event(
                 start.plusSeconds(600), 120, Map.of("app", "Editor", "title", "Order module")));
@@ -720,7 +738,7 @@ class WikiWorkerTest {
                     Duration.ofSeconds(5), 3600, false, null, () -> now);
             worker.start();
             worker.processOneRound();
-            WikiEntry entry = store.query(start, now, WikiLevel.HOUR).getFirst();
+            WikiEntry entry = store.query(start, now, WikiLevel.HALF_DAY).getFirst();
             assertEquals(WikiStatus.FAILED, entry.status());
             assertEquals(1, entry.retryCount());
             assertEquals("interrupted", WikiGenerationProgress.state(entry));

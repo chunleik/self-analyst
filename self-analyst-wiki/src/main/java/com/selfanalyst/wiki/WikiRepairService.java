@@ -92,7 +92,7 @@ public final class WikiRepairService {
 
     public static boolean repairable(WikiEntry entry, Instant now) {
         return entry != null && entry.currentStatistics()
-                && List.of(WikiLevel.HOUR, WikiLevel.HALF_DAY, WikiLevel.DAY).contains(entry.level())
+                && List.of(WikiLevel.HALF_DAY, WikiLevel.DAY).contains(entry.level())
                 && !entry.periodEnd().isAfter(now)
                 && (entry.status() == WikiStatus.FAILED || entry.status() == WikiStatus.PENDING
                     && ("period_budget".equals(WikiGenerationProgress.state(entry))
@@ -110,7 +110,6 @@ public final class WikiRepairService {
     /** Match the normal hierarchy; never turn partial child evidence into a complete parent. */
     private static List<WikiEntry> completeChildren(WikiStore store, WikiEntry entry) {
         WikiLevel childLevel = switch (entry.level()) {
-            case HALF_DAY -> WikiLevel.HOUR;
             case DAY -> WikiLevel.HALF_DAY;
             default -> null;
         };
@@ -145,7 +144,7 @@ public final class WikiRepairService {
                                                             WikiEntry entry, WikiPrivacyPolicy policy) {
         synchronized (store) {
             WikiPeriod period = new WikiPeriod(entry.level(), entry.periodStart(), entry.periodEnd(), entry.timezone());
-            return entry.level() == WikiLevel.HOUR ? builder.buildFacts(period, policy)
+            return entry.level() == WikiLevel.HALF_DAY ? builder.buildFacts(period, policy)
                     : builder.buildFactsFromChildren(completeChildren(store, entry), period, policy);
         }
     }

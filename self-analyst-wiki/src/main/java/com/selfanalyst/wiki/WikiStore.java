@@ -37,7 +37,7 @@ public class WikiStore implements AutoCloseable {
             try (Statement stmt = conn.createStatement()) {
                 stmt.execute("PRAGMA journal_mode=WAL");
                 int version = stmt.executeQuery("PRAGMA user_version").getInt(1);
-                if (version > 5) throw new SQLException("Unsupported Wiki schema version: " + version);
+                if (version > 6) throw new SQLException("Unsupported Wiki schema version: " + version);
                 if (version < 1) {
                     createV1Schema(stmt);
                     stmt.execute("PRAGMA user_version=1");
@@ -52,6 +52,7 @@ public class WikiStore implements AutoCloseable {
                 }
                 if (version < 4) migrateStatistics(stmt, dbPath, version > 0);
                 if (version < 5) migrateRepairs(stmt, dbPath, version > 0);
+                if (version < 6) migratePruneLevels(stmt, dbPath, version > 0);
             }
         } catch (Exception e) {
             if (opened != null) {
@@ -249,6 +250,123 @@ public class WikiStore implements AutoCloseable {
                 if (!rows.next() || rows.getInt(1) != 4) throw new SQLException("WIKI_REPAIR_BACKUP_INVALID");
             }
             try (ResultSet rows = statement.executeQuery("SELECT id,statistics_version,calendar_version FROM wiki_entries LIMIT 1")) { }
+        }
+    }
+
+    private void migratePruneLevels(Statement stmt, Path dbPath, boolean backup) throws SQLException {
+        if (backup) {
+            Path backupPath = dbPath.resolveSibling(dbPath.getFileName() + ".before-level-prune-v6.bak");
+            if (Files.exists(backupPath)) {
+                verifyLevelPruneBackup(backupPath);
+                verifyLevelPruneBackupMatches(stmt, backupPath);
+            } else {
+                Path temporary = backupPath.resolveSibling(backupPath.getFileName() + "." + java.util.UUID.randomUUID() + ".tmp");
+                try {
+                    stmt.execute("VACUUM INTO '" + temporary.toAbsolutePath().toString().replace("'", "''") + "'");
+                    verifyLevelPruneBackup(temporary);
+                    Files.move(temporary, backupPath, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.io.IOException error) {
+                    throw new SQLException("WIKI_LEVEL_PRUNE_BACKUP_FAILED", error);
+                } finally {
+                    try { Files.deleteIfExists(temporary); }
+                    catch (java.io.IOException ignored) { /* A precisely named incomplete backup never counts as rollback evidence. */ }
+                }
+            }
+        }
+        int deletedEntries = 0;
+        stmt.execute("BEGIN IMMEDIATE");
+        try {
+            stmt.execute("CREATE TABLE IF NOT EXISTS wiki_retired_period_keys (period_key TEXT PRIMARY KEY)");
+            List<String> retiredKeys = new ArrayList<>();
+            try (ResultSet rows = stmt.executeQuery(
+                    "SELECT level, period_start, period_end, timezone FROM wiki_entries WHERE level IN ('HOUR', 'BIWEEK')")) {
+                while (rows.next()) {
+                    try {
+                        String level = rows.getString("level");
+                        Instant start = parseInstant(rows.getString("period_start"));
+                        Instant end = parseInstant(rows.getString("period_end"));
+                        String tz = rows.getString("timezone");
+                        if (start.isBefore(end) && tz != null && !tz.isBlank()) {
+                            retiredKeys.add(WikiGenerationStore.periodKey(level, start, end, tz));
+                        }
+                    } catch (RuntimeException ignored) {
+                        // Skip malformed period metadata while still removing the retired row.
+                    }
+                }
+            }
+            if (!retiredKeys.isEmpty()) {
+                try (PreparedStatement insert = conn.prepareStatement(
+                        "INSERT OR IGNORE INTO wiki_retired_period_keys(period_key) VALUES (?)")) {
+                    for (String key : retiredKeys) {
+                        insert.setString(1, key);
+                        insert.addBatch();
+                    }
+                    insert.executeBatch();
+                }
+            }
+            deletedEntries = stmt.executeUpdate("DELETE FROM wiki_entries WHERE level IN ('HOUR', 'BIWEEK')");
+            stmt.executeUpdate("DELETE FROM wiki_semantic_documents WHERE level IN ('HOUR', 'BIWEEK')");
+            stmt.executeUpdate("DELETE FROM wiki_repair_drafts WHERE target_id NOT IN (SELECT id FROM wiki_entries)");
+            stmt.executeUpdate("DELETE FROM wiki_repair_followups WHERE target_id NOT IN (SELECT id FROM wiki_entries)");
+            // Immutable audit tables (wiki_repair_statements, wiki_repair_revisions) are intentionally preserved.
+            stmt.execute("PRAGMA user_version=6");
+            stmt.execute("COMMIT");
+        } catch (SQLException error) {
+            stmt.execute("ROLLBACK");
+            throw error;
+        }
+        if (backup && deletedEntries > 0) {
+            // VACUUM must run outside an explicit transaction to reclaim freed pages.
+            stmt.execute("VACUUM");
+        }
+    }
+
+    private static void verifyLevelPruneBackupMatches(Statement statement, Path backup) throws SQLException {
+        statement.execute("ATTACH DATABASE '" + (backup.toUri().toASCIIString() + "?mode=ro&immutable=1").replace("'", "''") + "' AS level_prune_backup");
+        try {
+            for (String table : List.of("wiki_entries", "wiki_semantic_documents", "wiki_statistics_progress",
+                    "wiki_repair_drafts", "wiki_repair_statements", "wiki_repair_revisions", "wiki_repair_followups")) {
+                String main = "SELECT * FROM main." + table, saved = "SELECT * FROM level_prune_backup." + table;
+                try (ResultSet rows = statement.executeQuery("SELECT EXISTS(" + main + " EXCEPT " + saved + ") OR EXISTS(" + saved + " EXCEPT " + main + ")")) {
+                    if (!rows.next() || rows.getBoolean(1)) throw new SQLException("WIKI_LEVEL_PRUNE_BACKUP_STALE");
+                }
+            }
+        } finally { statement.execute("DETACH DATABASE level_prune_backup"); }
+    }
+
+    private static void verifyLevelPruneBackup(Path backup) throws SQLException {
+        if (!Files.isRegularFile(backup, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            throw new SQLException("WIKI_LEVEL_PRUNE_BACKUP_INVALID");
+        try (Connection source = DriverManager.getConnection("jdbc:sqlite:" + backup.toUri().toASCIIString() + "?mode=ro&immutable=1");
+             Statement statement = source.createStatement()) {
+            try (ResultSet rows = statement.executeQuery("PRAGMA integrity_check")) {
+                if (!rows.next() || !"ok".equals(rows.getString(1)) || rows.next()) throw new SQLException("WIKI_LEVEL_PRUNE_BACKUP_INVALID");
+            }
+            try (ResultSet rows = statement.executeQuery("PRAGMA user_version")) {
+                if (!rows.next() || rows.getInt(1) != 5) throw new SQLException("WIKI_LEVEL_PRUNE_BACKUP_INVALID");
+            }
+            try (ResultSet rows = statement.executeQuery("SELECT id,revision FROM wiki_entries LIMIT 1")) { }
+        }
+    }
+
+    /** Returns pending retired period keys awaiting downstream wiki-generation.db cleanup. */
+    public synchronized List<String> retiredPeriodKeys() {
+        List<String> keys = new ArrayList<>();
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT period_key FROM wiki_retired_period_keys ORDER BY period_key")) {
+            while (rs.next()) keys.add(rs.getString(1));
+            return List.copyOf(keys);
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read retired period keys", e);
+        }
+    }
+
+    /** Clears pending retired period keys after downstream cleanup finishes. */
+    public synchronized void clearRetiredPeriodKeys() {
+        try (Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate("DELETE FROM wiki_retired_period_keys");
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to clear retired period keys", e);
         }
     }
 
@@ -926,14 +1044,14 @@ public class WikiStore implements AutoCloseable {
         return results;
     }
 
-    /** Read-only, consistent and bounded snapshot for local semantic projections. */
+    /** Read-only, consistent and bounded snapshot for local semantic projections (DAY level only). */
     public synchronized List<WikiEntry> ontologySnapshot(int limit) {
         if (limit < 1 || limit > 10001) throw new IllegalArgumentException("Invalid snapshot limit");
         var properties = new java.util.Properties();
         properties.setProperty("open_mode", "1");
         try (var source = DriverManager.getConnection(conn.getMetaData().getURL(), properties);
              var query = source.prepareStatement("SELECT * FROM wiki_entries WHERE " + CURRENT
-                     + " AND status='SUMMARIZED' ORDER BY period_start DESC,id LIMIT ?")) {
+                     + " AND status='SUMMARIZED' AND level='DAY' ORDER BY period_start DESC,id LIMIT ?")) {
             query.setInt(1, limit);
             query.setQueryTimeout(15);
             List<WikiEntry> entries = new ArrayList<>();

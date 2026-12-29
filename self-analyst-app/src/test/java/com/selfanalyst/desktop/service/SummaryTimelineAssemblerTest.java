@@ -107,28 +107,23 @@ class SummaryTimelineAssemblerTest {
             store.upsert(period("day", WikiLevel.DAY, START, END, WikiStatus.PENDING, null));
             Instant noon = START.plusSeconds(8 * 3600);
             store.upsert(period("morning", WikiLevel.HALF_DAY, START, noon, WikiStatus.SUMMARIZED, "上午主题原文"));
-            store.upsert(period("afternoon", WikiLevel.HALF_DAY, noon, END, WikiStatus.PENDING, null));
-            store.upsert(period("duplicate", WikiLevel.HOUR, START, START.plusSeconds(3600), WikiStatus.SUMMARIZED, "不应重复"));
-            for (int hour = 8; hour < 24; hour++) {
-                Instant start = START.plusSeconds(hour * 3600L);
-                store.upsert(period("hour-" + hour, WikiLevel.HOUR, start, start.plusSeconds(3600),
-                        hour == 15 ? WikiStatus.FAILED : WikiStatus.SUMMARIZED, hour == 15 ? null : "小时原文" + hour));
-            }
+            store.upsert(period("afternoon", WikiLevel.HALF_DAY, noon, END, WikiStatus.FAILED, null));
+            store.upsert(period("retired-hour", WikiLevel.HOUR, START, START.plusSeconds(3600), WikiStatus.SUMMARIZED, "不应重复"));
             Map<String, Object> result = assembleLocal(store);
             assertEquals(true, result.get("incomplete"));
             assertEquals("wiki-partial", result.get("source"));
             var parts = (List<?>) result.get("partialSummaries");
-            assertEquals(16, parts.size());
+            assertEquals(1, parts.size());
             assertEquals("上午主题原文", ((Map<?, ?>) parts.getFirst()).get("summary"));
             assertFalse(parts.toString().contains("不应重复"));
             var status = (Map<?, ?>) result.get("summaryStatus");
             assertEquals("waiting_dependencies", status.get("state"));
             var blocked = (List<?>) status.get("dependencies");
             assertEquals(1, blocked.size());
-            var hour = (Map<?, ?>) blocked.getFirst();
-            assertEquals(START.plusSeconds(15 * 3600).toString(), hour.get("periodStart"));
-            assertEquals("failed", hour.get("state"));
-            var progress = (Map<?, ?>) hour.get("generationProgress");
+            var half = (Map<?, ?>) blocked.getFirst();
+            assertEquals(noon.toString(), half.get("periodStart"));
+            assertEquals("failed", half.get("state"));
+            var progress = (Map<?, ?>) half.get("generationProgress");
             assertEquals(7, progress.get("calls"));
             assertEquals("quality", progress.get("state"));
             assertFalse(status.toString().contains("PRIVATE"));
@@ -226,7 +221,7 @@ class SummaryTimelineAssemblerTest {
             var result = assembleLocal(store);
             assertEquals(List.of(), result.get("partialSummaries"));
             assertFalse(result.toString().contains("越界"));
-            assertEquals(24, ((List<?>) ((Map<?, ?>) result.get("summaryStatus")).get("dependencies")).size());
+            assertEquals(2, ((List<?>) ((Map<?, ?>) result.get("summaryStatus")).get("dependencies")).size());
         }
     }
 
@@ -239,10 +234,10 @@ class SummaryTimelineAssemblerTest {
             Map<String, Object> result = new java.util.LinkedHashMap<>();
             ClosedSummaryHistory.attach(store, new SummaryWindowClassifier.Slot("morning", "上午", START, noon,
                     false, false, WikiLevel.HALF_DAY), ZONE, result);
-            assertEquals("wiki-partial", result.get("source"));
+            assertNotEquals("wiki-partial", result.get("source"));
             assertEquals("failed", ((Map<?, ?>) result.get("summaryStatus")).get("state"));
             assertEquals(7, ((Map<?, ?>) result.get("generationProgress")).get("calls"));
-            assertEquals(7, ((List<?>) ((Map<?, ?>) result.get("summaryStatus")).get("dependencies")).size());
+            assertEquals(List.of(), ((Map<?, ?>) result.get("summaryStatus")).get("dependencies"));
         }
     }
 
@@ -267,20 +262,24 @@ class SummaryTimelineAssemblerTest {
 
     @Test
     void eachFailedHourGetsItsOwnServerOwnedRepairTarget() {
+        Instant noon = START.plusSeconds(8 * 3600);
         try (WikiStore store = new WikiStore(tempDir.resolve("targets.db"))) {
             store.upsert(period("day", WikiLevel.DAY, START, END, WikiStatus.PENDING, null));
-            store.upsert(period("h1", WikiLevel.HOUR, START, START.plusSeconds(3600), WikiStatus.FAILED, null));
-            store.upsert(period("h2", WikiLevel.HOUR, START.plusSeconds(3600), START.plusSeconds(7200), WikiStatus.FAILED, null));
+            store.upsert(period("morning", WikiLevel.HALF_DAY, START, noon, WikiStatus.FAILED, null));
+            store.upsert(period("afternoon", WikiLevel.HALF_DAY, noon, END, WikiStatus.FAILED, null));
+            store.upsert(period("retired-h", WikiLevel.HOUR, START, START.plusSeconds(3600), WikiStatus.FAILED, null));
             var response = assembleLocal(store);
             var dependencies = (List<?>) ((Map<?, ?>) response.get("summaryStatus")).get("dependencies");
             var targets = dependencies.stream().map(value -> ((Map<?, ?>) value).get("repairTarget"))
                     .filter(java.util.Objects::nonNull).map(value -> (com.selfanalyst.wiki.WikiRepairService.Target) value).toList();
-            assertEquals(List.of("h1", "h2"), targets.stream().map(com.selfanalyst.wiki.WikiRepairService.Target::entryId).toList());
-            assertEquals(store.revision("h1"), targets.getFirst().revision());
-            assertEquals(WikiLevel.HOUR, targets.getFirst().level());
+            assertEquals(List.of("morning", "afternoon"), targets.stream().map(com.selfanalyst.wiki.WikiRepairService.Target::entryId).toList());
+            assertEquals(store.revision("morning"), targets.getFirst().revision());
+            assertEquals(WikiLevel.HALF_DAY, targets.getFirst().level());
             assertFalse(((Map<?, ?>) response.get("summaryStatus")).containsKey("repairTarget"));
             assertNull(ClosedSummaryHistory.repairTarget(store,
-                    period("future", WikiLevel.HOUR, Instant.now().plusSeconds(3600), Instant.now().plusSeconds(7200), WikiStatus.FAILED, null)));
+                    period("future", WikiLevel.HALF_DAY, Instant.now().plusSeconds(3600), Instant.now().plusSeconds(8 * 3600), WikiStatus.FAILED, null)));
+            assertNull(ClosedSummaryHistory.repairTarget(store,
+                    period("retired-h", WikiLevel.HOUR, START, START.plusSeconds(3600), WikiStatus.FAILED, null)));
         }
     }
 
@@ -291,10 +290,6 @@ class SummaryTimelineAssemblerTest {
             store.upsert(period("day", WikiLevel.DAY, START, END, WikiStatus.PENDING, null));
             store.upsert(period("morning", WikiLevel.HALF_DAY, START, noon, WikiStatus.SUMMARIZED, "上午主题"));
             store.upsert(period("afternoon", WikiLevel.HALF_DAY, noon, END, WikiStatus.FAILED, null));
-            for (int hour = 8; hour < 24; hour++) {
-                Instant start = START.plusSeconds(hour * 3600L);
-                store.upsert(period("h" + hour, WikiLevel.HOUR, start, start.plusSeconds(3600), WikiStatus.SUMMARIZED, "小时主题"));
-            }
             var half = store.versionedEntry("afternoon");
             store.markGenerationFailureIfRevision(half.entry(), half.revision(), null,
                     Map.of("state", "period_budget", "reason", "WIKI_PERIOD_BUDGET_EXHAUSTED", "calls", 12, "maxCalls", 12),

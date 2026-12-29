@@ -221,14 +221,14 @@ class OntologyClarificationServiceTest {
                     if (calls.getAndIncrement() == 0) {
                         return """
                                 {"questions":[{"id":"q1","category":"Cluster","prompt":"Group task?",
-                                "activityIds":["A1","A2"],"options":[
+                                "activityIds":["C1","C2"],"options":[
                                 {"key":"k1","title":"SelfAnalyst","description":"Assign","recommended":true},
                                 {"key":"k2","title":"Misc","description":"Fold","recommended":false}]}]}
                                 """;
                     }
                     return """
-                            {"newProjects":[],"assignments":[{"activityId":"A1","projectId":"P1"}],
-                            "dismissedActivityIds":["A2"],"aliasAdditions":[{"projectId":"P1","alias":"Task39"}],
+                            {"newProjects":[],"assignments":[{"activityId":"C1","projectId":"P1"}],
+                            "dismissedActivityIds":["C2"],"aliasAdditions":[{"projectId":"P1","alias":"Task39"}],
                             "newPreferences":["Use short IDs cleanly"]}
                             """;
                 }
@@ -237,13 +237,13 @@ class OntologyClarificationServiceTest {
             var service = new OntologyClarificationService(ontology, stub, Lang.chinese());
             var started = service.start();
             assertEquals(Duration.ofSeconds(120), timeouts.getFirst());
-            assertEquals(30, started.pendingCount());
+            assertEquals(40, started.pendingCount());
 
             String startPrompt = prompts.getFirst();
-            // Prompt uses short aliases (A1..A30, P1..P2) rather than 73-char SHA-256 IDs
-            assertTrue(startPrompt.contains("\"id\":\"A1\""));
-            assertTrue(startPrompt.contains("\"id\":\"A30\""));
-            assertFalse(startPrompt.contains("\"id\":\"A31\""));
+            // Prompt uses short cluster aliases (C1..C30, P1..P2) rather than 73-char SHA-256 IDs
+            assertTrue(startPrompt.contains("\"id\":\"C1\""));
+            assertTrue(startPrompt.contains("\"id\":\"C30\""));
+            assertFalse(startPrompt.contains("\"id\":\"C31\""));
             assertFalse(startPrompt.contains("activity:"));
             assertFalse(startPrompt.contains("memory:"));
             assertFalse(startPrompt.contains(manual.id()));
@@ -332,10 +332,10 @@ class OntologyClarificationServiceTest {
                                   "questions": [
                                     {
                                       "id": "q1",
-                                      "category": "AI助手（A1）",
-                                      "inferredProject": "本体与语义网（A1）",
-                                      "prompt": "以下 AI 助手相关活动（A1、A2）是否整体归入项目 test1 (P1) ？",
-                                      "activityIds": ["A1"],
+                                      "category": "AI助手（C1）",
+                                      "inferredProject": "本体与语义网（C1）",
+                                      "prompt": "以下 AI 助手相关活动（C1、C2）是否整体归入项目 test1 (P1) ？",
+                                      "activityIds": ["C1"],
                                       "options": [
                                         {"key": "assign", "title": "全部归入 P1", "description": "归入项目 P1，不影响 A100 型号词", "recommended": true},
                                         {"key": "skip", "title": "暂不归入", "description": "保持未分类", "recommended": false}
@@ -345,7 +345,7 @@ class OntologyClarificationServiceTest {
                                       "id": "q2",
                                       "category": "文档",
                                       "prompt": "文档类活动怎么归类？",
-                                      "activityIds": ["A2"],
+                                      "activityIds": ["C2"],
                                       "options": [
                                         {"key": "assign", "title": "归入 P1", "description": "归入 test1", "recommended": true},
                                         {"key": "skip", "title": "跳过", "description": "保留", "recommended": false}
@@ -372,8 +372,8 @@ class OntologyClarificationServiceTest {
                                 {
                                   "newProjects": [{"clientKey": "new:1", "name": "AI Tools", "description": "AI chats", "aliases": []}],
                                   "assignments": [
-                                    {"activityId": "A1", "projectId": "new:1"},
-                                    {"activityId": "A2", "projectId": "P1"}
+                                    {"activityId": "C1", "projectId": "new:1"},
+                                    {"activityId": "C2", "projectId": "P1"}
                                   ],
                                   "dismissedActivityIds": [],
                                   "aliasAdditions": [],
@@ -423,6 +423,234 @@ class OntologyClarificationServiceTest {
             assertNotNull(ready.proposal());
             assertTrue(prompts.get(3).contains("本体与语义网"));
             assertEquals(List.of("文档活动归入 test1"), ready.proposal().newPreferences());
+        }
+    }
+
+    @Test void clustersLargeSameTitleHistoryAndFansOutAtomicallyWithUndo() {
+        List<Entity> activities = new ArrayList<>();
+        for (int i = 0; i < 35; i++) {
+            activities.add(new Entity("alpha-" + i, "activity", "Alpha sprint", "Sprint work", List.of(),
+                    "wiki", "e:alpha:" + i, t0.plusSeconds(i * 3600L), t0.plusSeconds((i + 1) * 3600L), List.of(), Map.of()));
+        }
+        for (int i = 0; i < 10; i++) {
+            activities.add(new Entity("beta-" + i, "activity", "Beta review", "Review work", List.of(),
+                    "wiki", "e:beta:" + i, t0.plusSeconds(i * 3600L), t0.plusSeconds((i + 1) * 3600L), List.of(), Map.of()));
+        }
+        try (var ontology = new OntologyService(new OntologyStore(root.resolve("ontology-cluster.db")),
+                () -> new Snapshot(activities, List.of(), Map.of("wiki", "current", "memory", "current")))) {
+            Entity proj = ontology.saveEntity(null, "project", "Alpha", "", List.of());
+            List<String> prompts = new ArrayList<>();
+            AtomicInteger calls = new AtomicInteger();
+            var service = new OntologyClarificationService(ontology, new OntologyClarificationService.LlmCompleter() {
+                @Override public boolean available() { return true; }
+                @Override public String complete(String prompt, Duration timeout) {
+                    prompts.add(prompt);
+                    if (calls.getAndIncrement() == 0) {
+                        return """
+                                {"questions":[{"id":"q1","category":"Work","prompt":"Assign Alpha and Beta?",
+                                "activityIds":["C1","C2"],"options":[
+                                {"key":"ok","title":"Assign","description":"d","recommended":true},
+                                {"key":"no","title":"Skip","description":"d","recommended":false}]}]}
+                                """;
+                    }
+                    return """
+                            {"newProjects":[],"assignments":[{"activityId":"C1","projectId":"P1"}],
+                            "dismissedActivityIds":["C2"],"aliasAdditions":[],"newPreferences":[]}
+                            """;
+                }
+            }, Lang.chinese());
+
+            var started = service.start();
+            assertEquals(45, started.pendingCount());
+            assertTrue(prompts.getFirst().contains("\"id\":\"C1\""));
+            assertTrue(prompts.getFirst().contains("\"id\":\"C2\""));
+            assertFalse(prompts.getFirst().contains("\"id\":\"C3\""));
+            assertEquals(45, started.questions().getFirst().totalActivityCount());
+            assertEquals(12, started.questions().getFirst().activities().size());
+
+            var ready = service.answer(started.sessionId(), "q1", "ok", "");
+            assertNotNull(ready.proposal());
+            assertEquals(45, ready.proposal().totalActivities());
+            assertEquals(35, ready.proposal().projectGroups().getFirst().totalCount());
+            assertEquals(10, ready.proposal().dismissedCount());
+
+            var applied = service.apply(started.sessionId());
+            assertEquals(35, applied.assignedCount());
+            assertEquals(10, applied.dismissedCount());
+            assertEquals(0, ontology.workspace().pendingCount());
+
+            service.undo(applied.undoToken());
+            assertEquals(45, ontology.workspace().pendingCount());
+            assertEquals(0, ontology.workspace().dismissedCount());
+            assertNotNull(proj);
+        }
+    }
+
+    @Test void secondStageAliasAndNewProjectFanOutSkipsRejectedPairs() {
+        try (var ontology = newOntology(
+                activity("a1", "Alpha planning"),
+                activity("a2", "Zephyr sync notes"),
+                activity("a3", "Zephyr deployment"),
+                activity("a4", "Phoenix prototype"))) {
+            Entity existing = ontology.saveEntity(null, "project", "CoreApp", "", List.of());
+            // Reject a3 from CoreApp so second-stage alias fan-out must skip a3
+            ontology.decide("a3", "relatedTo", existing.id(), "reject");
+
+            AtomicInteger calls = new AtomicInteger();
+            var service = new OntologyClarificationService(ontology, new OntologyClarificationService.LlmCompleter() {
+                @Override public boolean available() { return true; }
+                @Override public String complete(String prompt, Duration timeout) {
+                    if (calls.getAndIncrement() == 0) {
+                        return """
+                                {"questions":[{"id":"q1","category":"Cluster","prompt":"Group?",
+                                "activityIds":["C1"],"options":[
+                                {"key":"ok","title":"Accept","description":"d","recommended":true},
+                                {"key":"no","title":"Skip","description":"d","recommended":false}]}]}
+                                """;
+                    }
+                    return """
+                            {"newProjects":[{"clientKey":"new:1","name":"Phoenix","description":"Lab","aliases":[]}],
+                            "assignments":[{"activityId":"C1","projectId":"P1"}],
+                            "dismissedActivityIds":[],
+                            "aliasAdditions":[{"projectId":"P1","alias":"Zephyr"}],
+                            "newPreferences":[]}
+                            """;
+                }
+            }, Lang.chinese());
+
+            var started = service.start();
+            var ready = service.answer(started.sessionId(), "q1", "ok", "");
+            var proposal = ready.proposal();
+            assertNotNull(proposal);
+            // a1 directly assigned + a2 alias-matched to CoreApp (a3 rejected, skipped!) + a4 new-project matched to Phoenix
+            assertEquals(3, proposal.totalActivities());
+            assertEquals(2, proposal.aliasMatchedCount());
+            var applied = service.apply(started.sessionId());
+            assertEquals(3, applied.assignedCount());
+            assertEquals(1, ontology.workspace().pendingCount());
+        }
+    }
+
+    @Test void deferredActivitiesPersistAndAreExcludedFromNextStart() {
+        try (var ontology = newOntology(
+                activity("a1", "Active task"),
+                activity("a2", "Unclear mixed task"))) {
+            AtomicInteger calls = new AtomicInteger();
+            var service = new OntologyClarificationService(ontology, new OntologyClarificationService.LlmCompleter() {
+                @Override public boolean available() { return true; }
+                @Override public String complete(String prompt, Duration timeout) {
+                    return switch (calls.getAndIncrement()) {
+                        case 0 -> """
+                                {"questions":[{"id":"q1","category":"Work","prompt":"What to do?",
+                                "activityIds":["C1","C2"],"options":[
+                                {"key":"defer","title":"Defer mixed","description":"d","recommended":true},
+                                {"key":"skip","title":"Skip","description":"d","recommended":false}]}]}
+                                """;
+                        case 1 -> """
+                                {"newProjects":[],"assignments":[],"dismissedActivityIds":[],
+                                "deferredActivityIds":["C2"],"aliasAdditions":[],"newPreferences":[]}
+                                """;
+                        default -> """
+                                {"questions":[{"id":"q1","category":"Work","prompt":"Only active left?",
+                                "activityIds":["C1"],"options":[
+                                {"key":"k1","title":"Opt1","description":"d","recommended":true},
+                                {"key":"k2","title":"Opt2","description":"d","recommended":false}]}]}
+                                """;
+                    };
+                }
+            }, Lang.chinese());
+
+            var started = service.start();
+            var ready = service.answer(started.sessionId(), "q1", "defer", "");
+            assertEquals(1, ready.proposal().deferredCount());
+            var applied = service.apply(started.sessionId());
+            assertEquals(1, applied.deferredCount());
+            assertEquals(1, ontology.workspace().deferredCount());
+            assertEquals(1, ontology.workspace().pendingCount());
+
+            var second = service.start();
+            assertEquals(1, second.pendingCount());
+            assertEquals("a1", second.questions().getFirst().activities().getFirst().id());
+        }
+    }
+
+    @Test void applyPreferencesMatchesByRulesForbidsNewProjectsAndHandlesNoRulesOrZeroHits() {
+        try (var ontology = newOntology(
+                activity("a1", "Docs maintenance"),
+                activity("a2", "Docs maintenance"),
+                activity("a3", "Random chat"))) {
+            Entity proj = ontology.saveEntity(null, "project", "SelfAnalyst", "", List.of());
+
+            // 1. Empty preferences -> 400 ontology.clarify.noPreferences
+            var emptyPrefs = new OntologyClarificationService(ontology, new OntologyClarificationService.LlmCompleter() {
+                @Override public boolean available() { return true; }
+                @Override public String complete(String prompt, Duration timeout) {
+                    throw new AssertionError("LLM must not be called without saved rules");
+                }
+            }, Lang.chinese());
+            var noPrefsEx = assertThrows(OntologyClarificationService.ClarificationException.class,
+                    emptyPrefs::applyPreferences);
+            assertEquals(400, noPrefsEx.status());
+            assertEquals("ontology.clarify.noPreferences", noPrefsEx.errorCode());
+
+            // Add a preference rule
+            ontology.applyBatch(new BatchPlan(List.of(), List.of(), List.of(), List.of("Docs go to SelfAnalyst")));
+
+            // 2. Zero hits returns empty proposal without mutating or keeping session
+            var zeroHit = new OntologyClarificationService(ontology, new OntologyClarificationService.LlmCompleter() {
+                @Override public boolean available() { return true; }
+                @Override public String complete(String prompt, Duration timeout) {
+                    return "{\"assignments\":[],\"dismissedActivityIds\":[],\"deferredActivityIds\":[],\"aliasAdditions\":[],\"matchedRules\":[]}";
+                }
+            }, Lang.chinese());
+            var emptyRes = zeroHit.applyPreferences();
+            assertNull(emptyRes.sessionId());
+            assertNotNull(emptyRes.proposal());
+            assertEquals(0, emptyRes.proposal().totalActivities());
+            assertEquals(3, ontology.workspace().pendingCount());
+
+            // 3. Rejects newProjects in rules mode
+            var forbidNew = new OntologyClarificationService(ontology, new OntologyClarificationService.LlmCompleter() {
+                @Override public boolean available() { return true; }
+                @Override public String complete(String prompt, Duration timeout) {
+                    return """
+                            {"newProjects":[{"clientKey":"new:1","name":"Forbidden","description":"","aliases":[]}],
+                            "assignments":[{"activityId":"C1","projectId":"new:1"}],
+                            "dismissedActivityIds":[],"deferredActivityIds":[],"aliasAdditions":[],"matchedRules":[]}
+                            """;
+                }
+            }, Lang.chinese());
+            var badEx = assertThrows(OntologyClarificationService.ClarificationException.class,
+                    forbidNew::applyPreferences);
+            assertEquals(502, badEx.status());
+            assertEquals("ontology.clarify.invalidModelOutput", badEx.errorCode());
+
+            // 4. Cluster fan-out hit applies atomically and supports undo
+            var hitService = new OntologyClarificationService(ontology, new OntologyClarificationService.LlmCompleter() {
+                @Override public boolean available() { return true; }
+                @Override public String complete(String prompt, Duration timeout) {
+                    return """
+                            {"assignments":[{"activityId":"C1","projectId":"P1"}],
+                            "dismissedActivityIds":["C2"],"deferredActivityIds":[],
+                            "aliasAdditions":[],"matchedRules":["Docs go to SelfAnalyst"]}
+                            """;
+                }
+            }, Lang.chinese());
+            var preview = hitService.applyPreferences();
+            assertNotNull(preview.sessionId());
+            assertEquals(3, preview.proposal().totalActivities());
+            assertEquals(2, preview.proposal().projectGroups().getFirst().totalCount());
+            assertEquals(List.of("Docs go to SelfAnalyst"), preview.proposal().matchedRules());
+            assertEquals(3, ontology.workspace().pendingCount());
+
+            var applied = hitService.apply(preview.sessionId());
+            assertEquals(2, applied.assignedCount());
+            assertEquals(1, applied.dismissedCount());
+            assertEquals(0, ontology.workspace().pendingCount());
+
+            hitService.undo(applied.undoToken());
+            assertEquals(3, ontology.workspace().pendingCount());
+            assertNotNull(proj);
         }
     }
 }

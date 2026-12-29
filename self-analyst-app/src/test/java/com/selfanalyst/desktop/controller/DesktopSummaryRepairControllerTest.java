@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class DesktopSummaryRepairControllerTest {
     @TempDir Path directory;
     private static final ObjectMapper JSON = new ObjectMapper().findAndRegisterModules();
-    private static final Instant START = Instant.parse("2026-01-01T10:00:00Z");
-    private static final Instant END = START.plusSeconds(3600);
+    private static final Instant START = Instant.parse("2026-01-01T04:00:00Z");
+    private static final Instant END = START.plusSeconds(8 * 3600);
 
     @Test
     void completeLocalPathHasAuthoritativeBindingConfirmationAndIdempotentCommit() throws Exception {
@@ -154,7 +154,7 @@ class DesktopSummaryRepairControllerTest {
     }
 
     private static WikiEntry failed(String id) {
-        return new WikiEntry(id, WikiLevel.HOUR, START, END, "UTC", WikiStatus.FAILED,
+        return new WikiEntry(id, WikiLevel.HALF_DAY, START, END, "UTC", WikiStatus.FAILED,
                 null, null, List.of(), new WikiEntry.WikiMetrics(120, 30, 2, List.of(new WikiEntry.AppDuration("Editor", 120)), Map.of()),
                 List.of(), "fake", "v1", 2, null, "WIKI_EVIDENCE_UNSUPPORTED_CLAIM:summary", START, END, null);
     }

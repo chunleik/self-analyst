@@ -29,8 +29,9 @@ class LlmTomlEditorTest {
     }
     @Test void multipleEditsDoNotChangeOtherValues() {
         String text = "[llm]\nmodel='x'\ntemperature=0.7\n[unknown]\nvalue=['a','b']\n";
-        String result = LlmTomlEditor.edit(text, Map.of("llm.model", "y", "llm.temperature", "1.0"));
+        String result = LlmTomlEditor.edit(text, Map.of("llm.model", "y", "llm.temperature", "1.0", "llm.proxy", "http://127.0.0.1:7897"));
         assertTrue(result.endsWith("[unknown]\nvalue=['a','b']\n"));
         assertEquals("1", TomlSupport.parseAndFlatten(result).get("llm.temperature"));
+        assertEquals("http://127.0.0.1:7897", TomlSupport.parseAndFlatten(result).get("llm.proxy"));
     }
 }

@@ -1,6 +1,7 @@
 package com.selfanalyst.llm.settings;
 
 import com.selfanalyst.config.LlmSettings;
+import com.selfanalyst.config.ModelProxy;
 import java.io.IOException;
 import java.net.URI;
 import java.util.*;
@@ -9,7 +10,8 @@ public final class LlmSettingsService {
     private static final Map<String, String> FIELDS = Map.of(
             "baseUrl", "llm.base-url", "model", "llm.model",
             "temperature", "llm.temperature", "provider", "llm.provider",
-            "chatgptAccount", "llm.chatgpt-account", "chatgptModel", "llm.chatgpt-model");
+            "chatgptAccount", "llm.chatgpt-account", "chatgptModel", "llm.chatgpt-model",
+            "proxy", "llm.proxy");
     private final LlmSettingsRepository repository;
     public LlmSettingsService(LlmSettingsRepository repository) { this.repository = repository; }
 
@@ -77,7 +79,8 @@ public final class LlmSettingsService {
     }
 
     public LlmSettings connection(Map<String, Object> request, boolean discovery) throws IOException {
-        only(request, discovery ? Set.of("baseUrl", "credential", "reset") : Set.of("baseUrl", "model", "credential", "reset"));
+        only(request, discovery ? Set.of("baseUrl", "proxy", "credential", "reset")
+                : Set.of("baseUrl", "model", "proxy", "credential", "reset"));
         synchronized (repository.commitLock()) {
             Properties user = repository.read();
             var saved = LlmSettings.from(repository.resolve(user).config());
@@ -93,11 +96,16 @@ public final class LlmSettingsService {
             String base = request.containsKey("baseUrl") ? baseUrl(request.get("baseUrl")) : baseUrl(draft.baseUrl());
             String model = discovery ? draft.model() : request.containsKey("model")
                     ? string(request.get("model"), "model") : draft.model();
+            String proxy = request.containsKey("proxy") ? proxy(request.get("proxy")) : ModelProxy.normalize(draft.proxy());
             Credential credential = credential(request);
-            if (!credential.action().equals("replace") && !base.equals(baseUrl(saved.baseUrl())))
+            boolean baseChanged = !base.equals(baseUrl(saved.baseUrl()));
+            boolean plaintextProxyChanged = "http".equalsIgnoreCase(URI.create(base).getScheme())
+                    && !proxy.equals(ModelProxy.normalize(saved.proxy()));
+            if (!credential.action().equals("replace") && (baseChanged || plaintextProxyChanged))
                 throw invalid("credential_required");
             credential.apply(user);
-            return new LlmSettings(repository.resolve(user).config().llmApiKey(), base, model, 0);
+            return new LlmSettings(repository.resolve(user).config().llmApiKey(), base, model, 0,
+                    "api-key", "", "", proxy);
         }
     }
 
@@ -105,6 +113,7 @@ public final class LlmSettingsService {
         return List.of(Map.of("id", "openai", "name", "OpenAI", "baseUrl", "https://api.openai.com/v1"),
                 Map.of("id", "deepseek", "name", "DeepSeek", "baseUrl", "https://api.deepseek.com/v1"),
                 Map.of("id", "openrouter", "name", "OpenRouter", "baseUrl", "https://openrouter.ai/api/v1"),
+                Map.of("id", "google-ai-studio", "name", "Google AI Studio", "baseUrl", "https://generativelanguage.googleapis.com/v1beta/openai"),
                 Map.of("id", "custom", "name", "custom", "baseUrl", ""));
     }
 
@@ -117,6 +126,7 @@ public final class LlmSettingsService {
             if (!(value instanceof String s) || s.length() > 256 || s.chars().anyMatch(Character::isISOControl)) throw invalid(name);
             return s.trim();
         }
+        if (name.equals("proxy")) return proxy(value);
         if (name.equals("baseUrl")) return baseUrl(value);
         if (name.equals("model")) return string(value, name);
         if (!(value instanceof Number n) || !Double.isFinite(n.doubleValue())) throw invalid(name);
@@ -130,12 +140,18 @@ public final class LlmSettingsService {
     private static void validate(LlmSettings settings) {
         baseUrl(settings.baseUrl());
         string(settings.model(), "model");
+        proxy(settings.proxy());
         if (settings.usesChatGpt()) {
             string(settings.chatgptAccount(), "chatgptAccount");
             string(settings.chatgptModel(), "chatgptModel");
         }
         Properties properties = new Properties(); properties.putAll(settings.properties());
         try { LlmSettings.validate(properties); } catch (IllegalArgumentException ignored) { throw invalid("invalid_request"); }
+    }
+    public static String proxy(Object value) {
+        String input = string(value, "proxy");
+        try { return ModelProxy.normalize(input); }
+        catch (IllegalArgumentException ignored) { throw invalid("proxy"); }
     }
     public static String baseUrl(Object value) {
         String input = string(value, "baseUrl");

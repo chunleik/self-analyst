@@ -6,15 +6,31 @@ ChatGPT 账户，切换时不会删除另一种方式的凭据。不提供自动
 
 ## API Key：配置与验证
 
-1. 选择“API Key”，再选择 OpenAI、DeepSeek、OpenRouter 预设，或填写自定义 HTTP(S) Base URL。
+1. 选择“API Key”，再选择 OpenAI、DeepSeek、OpenRouter、Google AI Studio 预设，或填写自定义 HTTP(S) Base URL。应用会直接向归一化后的 `<Base URL>/chat/completions`（与 `/models`）发送请求，兼容 `/v1`、`/api/v1` 及 Google AI Studio 的 `/v1beta/openai` 等非 `/v1` 路径前缀。
 2. 输入目标服务 API Key。已有密钥不回显；留空保留当前密钥及来源关系。
-3. 点击“加载模型列表”取得候选 ID，或直接输入模型名称。目录不可用时仍可手工填写。
-4. 设置温度，范围为 0–2。应用不发送输出上限参数，实际输出限制由模型服务端决定。
-5. 可选“测试生成连接”：发送固定短提示，不设置输出上限，用量和计费由模型服务端决定。测试不携带会话或采集数据，且不保存配置，仍有超时与响应大小限制。
-6. 点击“保存并应用”。查看运行状态：新工作生效、旧工作仍在执行、未配置，或其它组件需重启。
+3. 如需通过代理访问远端服务，在“网络代理”中选择模式（详见下文）。
+4. 点击“加载模型列表”取得候选 ID，或直接输入模型名称。目录不可用时仍可手工填写。
+5. 设置温度，范围为 0–2。应用不发送输出上限参数，实际输出限制由模型服务端决定。
+6. 可选“测试生成连接”：发送固定短提示，不设置输出上限，用量和计费由模型服务端决定。测试不携带会话或采集数据，且不保存配置，仍有超时与响应大小限制。
+7. 点击“保存并应用”。查看运行状态：新工作生效、旧工作仍在执行、未配置，或其它组件需重启。
 
 目录包含的模型不一定支持聊天。测试通过只证明当前草稿能完成该短提示生成请求，不保证全部工具调用
 或后续长对话成功；保存不依赖测试成功。测试最多等待 15 秒，响应最多读取 1 MiB，不跟随携带凭据的重定向。
+
+## 网络代理（API Key / ChatGPT / Embedding 共用）
+
+配置键为 `llm.proxy`（默认 `system`，环境变量兜底 `LLM_PROXY`），可在模型设置的“网络代理”区块中切换，保存后热生效且无需重启：
+
+- **`system`（跟随系统代理 / 环境变量，默认）**：对非回环目标依次按 `NO_PROXY`/`no_proxy` → `HTTPS_PROXY`/`HTTP_PROXY` → Windows 当前用户系统代理设置（启用状态、HTTP/HTTPS 代理及绕过规则）→ JVM 代理属性解析 HTTP 代理。
+- **`direct`（直连）**：忽略环境变量与系统代理，直接连接目标服务。
+- **手动 HTTP 代理（`http://host:port`）**：显式指定无凭据 HTTP 代理（如本机混合代理端口 `http://127.0.0.1:7897`）；不支持 `socks5://`、带用户名/密码的代理 URL 或 `https://` 代理协议。
+
+适用边界与安全约束：
+- 覆盖范围包括 API Key 对话/摘要/探活/状态检查、ChatGPT OAuth 授权/目录/Responses 推理以及已启用的 Embedding 客户端与连接检查；不会自动启用原本禁用的 Embedding。
+- 发往 `localhost`、`127.0.0.1`、`::1` 等本机回环地址的请求始终直连。
+- 本地事件查询、外部 MCP 固定 IP 连接与 Langfuse 开发者观测传输不走 `llm.proxy`。
+- 当 API Key Base URL 使用明文 `http://` 且仅修改草稿代理时，测试/发现会要求重新输入密钥，避免未经确认将明文凭据发往新代理。
+- `llm.proxy` 不开放给 Agent 配置工具写入。
 
 ## ChatGPT 登录：资格与授权
 
@@ -94,7 +110,8 @@ Embedding 仍使用独立的 `embedding.*` API Key 配置，不支持 ChatGPT OA
 
 模型表单只更新实际修改的 LLM 字段，保留无关配置、未知合法键、中文注释、空行和换行风格。
 `llm.provider` 默认是 `api-key`，切换后为 `chatgpt`；`llm.chatgpt-account` 与 `llm.chatgpt-model`
-分别保存所选账户标识和模型 ID，默认都为空。这三个键仅从 TOML 配置，没有对应环境变量；不要将令牌填入其中。
+分别保存所选账户标识和模型 ID，默认都为空（这三个键仅从 TOML 配置，没有对应环境变量；不要将令牌填入其中）。
+`llm.proxy` 默认为 `system`，支持 `LLM_PROXY` 环境变量兜底，保存后对新模型/ChatGPT/Embedding 请求即时生效。
 目标是复杂多行语法或无法安全插入时，保存会拒绝并保留原文，请改用“高级配置”。该限制不影响
 原文 API 对合法 TOML 的既有支持。旧通用结构化端点和 Agent 工具仍不承诺注释保真。
 
@@ -115,7 +132,8 @@ Embedding 检查；旧 LLM 按钮标明为目录连接检查。
 模型生成、刷新及断开验证，不能用模拟服务结果替代。
 
 预设地址参考：[OpenAI 模型 API](https://developers.openai.com/api/reference/resources/models/methods/list)、
-[DeepSeek OpenAI-compatible 地址](https://api-docs.deepseek.com/quick_start/agent_integrations/nanobot/)、[OpenRouter API](https://openrouter.ai/docs/api_reference/overview)。
+[DeepSeek OpenAI-compatible 地址](https://api-docs.deepseek.com/quick_start/agent_integrations/nanobot/)、[OpenRouter API](https://openrouter.ai/docs/api_reference/overview)、
+[Google AI Studio Gemini OpenAI 兼容文档](https://ai.google.dev/gemini-api/docs/openai)。
 预设只辅助填写地址，不维护模型能力和价格目录；供应商协议变化时应重新核对文档。
 
 ChatGPT 预览参考：[登录授权](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)、

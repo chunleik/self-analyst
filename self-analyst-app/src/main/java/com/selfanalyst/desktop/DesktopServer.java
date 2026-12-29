@@ -293,13 +293,13 @@ public class DesktopServer {
         this.agentCtrl = new DesktopAgentController(summaryService, adviceService, agent, taskStore,
                 config, chatSessionStore, new SummarySnapshotStore(memoryDir), wikiStore);
         this.agentCtrl.setSummaryRepairChatService(repairChat);
+        var configuration = userConfigStore.application(config);
         this.chatGptSessions = agent != null ? agent.chatGptSessions()
-                : new com.selfanalyst.chatgpt.ChatGptSessionService(config.memoryDir().resolve("chatgpt-auth"));
+                : new com.selfanalyst.chatgpt.ChatGptSessionService(config.memoryDir().resolve("chatgpt-auth"), configuration::currentProxy);
         var chatGptGate = agent != null ? agent.chatGptGate() : new com.selfanalyst.chatgpt.ChatGptInferenceGate();
-        this.chatGpt = new DesktopChatGptController(chatGptSessions, chatGptGate);
+        this.chatGpt = new DesktopChatGptController(chatGptSessions, chatGptGate, configuration::currentProxy);
         this.configCtrl = new DesktopConfigController(config, userConfigStore);
         this.configCtrl.setChatGptSessions(chatGptSessions);
-        var configuration = userConfigStore.application(config);
         var knowledgeUiEnabled = new java.util.concurrent.atomic.AtomicBoolean(config.desktopKnowledgeEnabled());
         configuration.attachDesktopUi(next -> knowledgeUiEnabled.set(next.desktopKnowledgeEnabled()));
         this.privacyCtrl = new DesktopPrivacyController(configuration, eventStore);

@@ -86,60 +86,38 @@ function setup(handler = async () => sampleWorkspace()) {
     }
   });
   vm.runInContext(source, ctx);
-  return { ctx, root, body, calls };
+  return { ctx, root, body, calls, document };
 }
 
-test('renders hostile titles as text, shows evidence gaps, and switches project/date modes', async () => {
+test('opens inline organizer overview without old two-column workspace or auto-calling LLM, and renders hostile text safely', async () => {
   const ws = sampleWorkspace({
-    projects: [{ id: 'p1', name: '<img onerror=bad()>', description: '', aliases: [], source: 'manual', activityCount: 1, dayCount: 1, goal: '' }]
+    activities: [{
+      id: 'a1', title: '<img onerror=bad()>', description: '', start: '2026-12-25T02:00:00Z', end: '2026-12-25T03:00:00Z',
+      periodMeaning: 'summary-period-not-task-duration', apps: ['VS Code'], evidence: [],
+      status: 'unclassified', projectId: null, projectName: null, candidateProjectIds: [], dismissed: false
+    }],
+    preferences: [{ id: 'pref:1', rule: '<script>alert(1)</script>', createdAt: '2026-12-25T01:00:00Z' }]
   });
   const h = setup(async () => ws);
   await h.ctx.openKnowledge();
+
+  // Only loads /workspace; does not auto-call /clarify/start
+  assert.deepEqual(h.calls.map(c => c.url), ['/desktop/ontology/workspace']);
+
+  // No old project rail, activity cards, mode toggle, or drawer backdrop
+  for (const removed of ['knowledge-projects', 'knowledge-feed', 'knowledge-card', 'knowledge-segmented', 'knowledge-drawer-backdrop', 'knowledge-drawer']) {
+    assert.equal(all(h.body).some(n => n.classes.has(removed)), false, `should not render ${removed}`);
+  }
+
+  // Hostile text rendered safely as plain text in pending preview and rules panel
   assert.match(h.root.textContent, /<img onerror=bad\(\)>/);
   assert.equal(all(h.root).some(n => n.tag === 'img'), false);
-  assert.match(h.root.textContent, /ontology.evidenceMissing/);
-
-  // Switch to date mode hides left project rail
-  button(h.root, 'ontology.mode.date').events.click();
-  assert.equal(all(h.root).some(n => n.className === 'knowledge-projects'), false);
-  button(h.root, 'ontology.mode.project').events.click();
-  assert.equal(all(h.root).some(n => n.className === 'knowledge-projects'), true);
+  all(h.root).find(e => e.classes.has('knowledge-rules-toggle')).events.click();
+  assert.match(h.root.textContent, /<script>alert\(1\)<\/script>/);
+  assert.equal(all(h.root).some(n => n.tag === 'script'), false);
 });
 
-test('inline project capsule assigns and dismisses activities and preference rules can be deleted', async () => {
-  const h = setup(async (url, opts) => {
-    if (opts?.method === 'POST' || opts?.method === 'DELETE') return { ok: true };
-    return sampleWorkspace();
-  });
-  await h.ctx.openKnowledge();
-
-  // Open capsule popover on unclassified activity and assign to p1
-  const assignCapsule = button(h.root, 'ontology.capsule.assign');
-  assignCapsule.events.click({ stopPropagation() {} });
-  const pop = all(h.body).find(e => e.className === 'knowledge-popover');
-  assert.ok(pop);
-  button(pop, 'SelfAnalyst').events.click();
-  await flush();
-  assert.ok(h.calls.some(c => c.url.includes('/activities/a1/assign') && c.options.method === 'POST'));
-
-  // Dismiss via popover
-  const assignCapsule2 = button(h.root, 'ontology.capsule.assign');
-  assignCapsule2.events.click({ stopPropagation() {} });
-  const pop2 = all(h.body).find(e => e.className === 'knowledge-popover');
-  button(pop2, 'ontology.capsule.dismiss').events.click();
-  await flush();
-  assert.ok(h.calls.some(c => c.url.includes('/activities/a1/dismiss') && JSON.parse(c.options.body).dismissed === true));
-
-  // Open rules panel and delete rule
-  const rulesToggle = all(h.root).find(e => e.classes.has('knowledge-rules-toggle'));
-  rulesToggle.events.click();
-  const delBtn = all(h.root).find(e => e.className === 'knowledge-rule-delete');
-  delBtn.events.click();
-  await flush();
-  assert.ok(h.calls.some(c => c.url.includes('/preferences/pref%3A1') && c.options.method === 'DELETE'));
-});
-
-test('conversational clarification drawer runs start, answer, revisit, free-text, apply, and undo', async () => {
+test('inline organizer runs start, free-text, revisit, apply, undo, and exit directly in main workspace', async () => {
   let applied = false;
   const q1 = {
     id: 'q1', category: 'Cluster', prompt: 'Where does FOAF belong?',
@@ -152,54 +130,203 @@ test('conversational clarification drawer runs start, answer, revisit, free-text
   const proposal = {
     newProjects: [],
     projectGroups: [{ projectId: 'p1', projectName: 'SelfAnalyst', isNew: false, activities: [{ id: 'a1', title: 'FOAF ontology design' }] }],
-    dismissedActivities: [],
+    dismissedActivities: [{ id: 'a3', title: 'Random chat' }],
     aliasAdditions: [],
     newPreferences: ['FOAF belongs to SelfAnalyst'],
-    totalActivities: 1
+    totalActivities: 2
   };
 
   const h = setup(async (url, opts) => {
-    if (url.endsWith('/workspace')) return sampleWorkspace({ pendingCount: applied ? 0 : 1 });
+    if (url.endsWith('/workspace')) return sampleWorkspace({ pendingCount: applied ? 0 : 1, dismissedCount: applied ? 1 : 0 });
     if (url.endsWith('/clarify/start')) return { sessionId: 's1', stepIndex: 0, totalQuestions: 1, pendingCount: 1, questions: [q1], answers: [], proposal: null };
     if (url.endsWith('/clarify/s1/answer')) {
       const body = JSON.parse(opts.body);
       return { sessionId: 's1', stepIndex: 1, totalQuestions: 1, pendingCount: 1, questions: [q1], answers: [{ questionId: 'q1', optionKey: body.optionKey, label: body.freeText || 'SelfAnalyst', freeText: body.freeText }], proposal };
     }
-    if (url.endsWith('/clarify/s1/apply')) { applied = true; return { undoToken: 'undo:1', assignedCount: 1, dismissedCount: 0 }; }
+    if (url.endsWith('/clarify/s1/apply')) { applied = true; return { undoToken: 'undo:1', assignedCount: 1, dismissedCount: 1 }; }
     if (url.endsWith('/clarify/undo')) { applied = false; return { ok: true }; }
+    return {};
+  });
+
+  await h.ctx.openKnowledge();
+  assert.equal(h.ctx.knowledge.organizer.active, false);
+
+  // Start opens inline organizer directly inside knowledge-root (no fixed drawer backdrop)
+  button(h.root, 'ontology.banner.start').events.click();
+  await flush();
+  assert.equal(h.ctx.knowledge.organizer.active, true);
+  const organizerEl = all(h.root).find(e => e.classes.has('knowledge-organizer'));
+  assert.ok(organizerEl, 'inline organizer should render inside knowledge-root');
+  assert.equal(all(h.body).some(n => n.classes.has('knowledge-drawer-backdrop')), false);
+
+  // Submit free text
+  const form = all(organizerEl).find(e => e.classes.has('knowledge-chat-form'));
+  const input = all(form).find(e => e.tag === 'input');
+  input.value = 'Put into SelfAnalyst';
+  form.events.submit({ preventDefault() {} });
+  await flush();
+  assert.match(h.root.textContent, /ontology.clarify.proposalTitle/);
+
+  // Revisit q1 then pick preset option
+  button(h.root, 'ontology.clarify.revisit').events.click();
+  const optBtn = all(h.root).find(e => e.classes.has('knowledge-option-btn'));
+  optBtn.events.click();
+  await flush();
+
+  // Apply proposal -> returns to completed overview and shows undo bar
+  button(h.root, 'ontology.clarify.apply').events.click();
+  await flush();
+  assert.equal(h.ctx.knowledge.organizer.active, false);
+  assert.equal(h.ctx.knowledge.undoToken, 'undo:1');
+  assert.match(h.root.textContent, /ontology.banner.done/);
+  assert.match(h.root.textContent, /ontology.organizer.dismissedSummary/);
+
+  // Undo batch -> restores pending overview
+  button(h.root, 'ontology.clarify.undo').events.click();
+  await flush();
+  assert.equal(h.ctx.knowledge.undoToken, null);
+  assert.ok(h.calls.some(c => c.url.endsWith('/clarify/undo')));
+
+  // Start again and exit via Escape returns cleanly to overview
+  button(h.root, 'ontology.banner.start').events.click();
+  await flush();
+  assert.equal(h.ctx.knowledge.organizer.active, true);
+  h.document.events.keydown({ key: 'Escape' });
+  assert.equal(h.ctx.knowledge.organizer.active, false);
+  assert.ok(button(h.root, 'ontology.banner.start'));
+});
+
+test('inline follow-up stays on current question (including while revisiting) and renders explanation safely', async () => {
+  const q1 = {
+    id: 'q1', category: 'AI', inferredProject: '<b>Ontology Research</b>', prompt: 'Group AI chats under test1?',
+    activities: [{ id: 'a1', title: 'AI chat' }],
+    options: [
+      { key: 'yes', title: 'Assign to test1', description: 'Assign', recommended: true },
+      { key: 'skip', title: 'Skip', description: 'Skip', recommended: false }
+    ],
+    followUps: []
+  };
+  const q2 = {
+    id: 'q2', category: 'Docs', prompt: 'Group docs?',
+    activities: [{ id: 'a2', title: 'Docs edit' }],
+    options: [
+      { key: 'yes', title: 'Assign to test1', description: 'Assign', recommended: true },
+      { key: 'skip', title: 'Skip', description: 'Skip', recommended: false }
+    ],
+    followUps: []
+  };
+  let followUpsQ1 = [];
+  let answers = [];
+
+  const h = setup(async (url, opts) => {
+    if (url.endsWith('/workspace')) return sampleWorkspace({ pendingCount: 2 });
+    if (url.endsWith('/clarify/start')) {
+      return { sessionId: 's1', stepIndex: 0, totalQuestions: 2, pendingCount: 2, questions: [q1, q2], answers: [], proposal: null };
+    }
+    if (url.endsWith('/clarify/s1/answer')) {
+      const body = JSON.parse(opts.body);
+      if (body.freeText && body.freeText.includes('?')) {
+        followUpsQ1 = [...followUpsQ1, { userText: body.freeText, assistantReply: '<b>test1</b> is a manual project.' }];
+        return {
+          sessionId: 's1', stepIndex: answers.length, totalQuestions: 2, pendingCount: 2,
+          questions: [{ ...q1, followUps: followUpsQ1 }, q2], answers, proposal: null
+        };
+      }
+      answers = [{ questionId: body.questionId, optionKey: body.optionKey, label: body.freeText || 'Skip', freeText: body.freeText }];
+      return {
+        sessionId: 's1', stepIndex: answers.length, totalQuestions: 2, pendingCount: 2,
+        questions: [{ ...q1, followUps: followUpsQ1 }, q2], answers, proposal: null
+      };
+    }
     return {};
   });
 
   await h.ctx.openKnowledge();
   button(h.root, 'ontology.banner.start').events.click();
   await flush();
-  assert.equal(h.ctx.knowledge.drawer.open, true);
 
-  // Submit free text
-  const form = all(h.body).find(e => e.className === 'knowledge-chat-form');
+  // Inferred project badge renders safely as text when present
+  const inferredBadge = all(h.root).find(e => e.classes.has('knowledge-inferred-badge'));
+  assert.ok(inferredBadge, 'inferred project badge should render when inferredProject is set');
+  assert.match(inferredBadge.textContent, /ontology\.clarify\.inferredProject.*<b>Ontology Research<\/b>/);
+  assert.equal(all(h.root).some(n => n.tag === 'b'), false);
+
+  // Ask follow-up question on q1 -> stays on q1, keeps options, renders explanation safely as text
+  const form = all(h.root).find(e => e.classes.has('knowledge-chat-form'));
   const input = all(form).find(e => e.tag === 'input');
-  input.value = 'Put into SelfAnalyst';
+  input.value = 'What is test1?';
   form.events.submit({ preventDefault() {} });
   await flush();
-  assert.match(h.ctx.knowledge.drawerEl.textContent, /ontology.clarify.proposalTitle/);
+  assert.equal(h.ctx.knowledge.organizer.session.stepIndex, 0);
+  assert.match(h.root.textContent, /What is test1\?/);
+  assert.match(h.root.textContent, /<b>test1<\/b> is a manual project\./);
+  assert.equal(all(h.root).some(n => n.tag === 'b'), false);
+  assert.ok(all(h.root).find(e => e.classes.has('knowledge-option-btn')), 'options must stay clickable after follow-up');
 
-  // Revisit q1 then pick preset option
-  button(h.ctx.knowledge.drawerEl, 'ontology.clarify.revisit').events.click();
-  const optBtn = all(h.ctx.knowledge.drawerEl).find(e => e.className === 'knowledge-option-btn');
-  optBtn.events.click();
+  // Click preset option -> advances to q2
+  all(h.root).find(e => e.classes.has('knowledge-option-btn')).events.click();
   await flush();
+  assert.equal(h.ctx.knowledge.organizer.session.stepIndex, 1);
 
-  // Apply proposal
-  button(h.ctx.knowledge.drawerEl, 'ontology.clarify.apply').events.click();
+  // Revisit q1 and ask another follow-up -> stays on revisitIndex 0 instead of jumping back to q2
+  button(h.root, 'ontology.clarify.revisit').events.click();
+  assert.equal(h.ctx.knowledge.organizer.revisitIndex, 0);
+  const revisitForm = all(h.root).find(e => e.classes.has('knowledge-chat-form'));
+  const revisitInput = all(revisitForm).find(e => e.tag === 'input');
+  revisitInput.value = 'Any records linked?';
+  revisitForm.events.submit({ preventDefault() {} });
   await flush();
-  assert.equal(h.ctx.knowledge.drawer.open, false);
-  assert.equal(h.ctx.knowledge.undoToken, 'undo:1');
+  assert.equal(h.ctx.knowledge.organizer.revisitIndex, 0);
+  assert.match(h.root.textContent, /Any records linked\?/);
+});
 
-  // Undo batch
-  button(h.root, 'ontology.clarify.undo').events.click();
+test('shows offline/no-model guidance, supports inline retry on failure, and keeps preference rule management working', async () => {
+  let startAttempts = 0;
+  const q1 = {
+    id: 'q1', category: 'Cluster', prompt: 'Retry succeeded?',
+    activities: [{ id: 'a1', title: 'FOAF ontology design' }],
+    options: [
+      { key: 'sa', title: 'SelfAnalyst', description: 'Assign', recommended: true },
+      { key: 'misc', title: 'Misc', description: 'Fold', recommended: false }
+    ]
+  };
+  const h = setup(async (url, opts) => {
+    if (url.endsWith('/clarify/start')) {
+      startAttempts++;
+      if (startAttempts === 1) throw new Error('ontology.clarify.timeout');
+      return { sessionId: 's2', stepIndex: 0, totalQuestions: 1, pendingCount: 1, questions: [q1], answers: [], proposal: null };
+    }
+    if (opts?.method === 'DELETE') return { ok: true };
+    return sampleWorkspace({ llmAvailable: false });
+  });
+  await h.ctx.openKnowledge();
+  assert.match(h.root.textContent, /ontology.banner.noLlmDesc/);
+  const startBtn = button(h.root, 'ontology.banner.start');
+  assert.ok(startBtn.classes.has('knowledge-btn-muted'));
+
+  // Clicking start displays explicit timeout error and inline retry button
+  startBtn.events.click();
   await flush();
-  assert.equal(h.ctx.knowledge.undoToken, null);
-  assert.ok(h.calls.some(c => c.url.endsWith('/clarify/undo')));
+  assert.equal(h.ctx.knowledge.organizer.active, true);
+  assert.match(h.root.textContent, /ontology.clarify.timeout/);
+  const retryBtn = button(h.root, 'ontology.clarify.retry');
+  assert.ok(retryBtn, 'retry button should appear when start fails');
+
+  // Clicking retry re-runs /clarify/start in place and displays returned question
+  retryBtn.events.click();
+  await flush();
+  assert.equal(startAttempts, 2);
+  assert.match(h.root.textContent, /Retry succeeded\?/);
+  assert.equal(button(h.root, 'ontology.clarify.retry'), undefined);
+
+  button(h.root, 'ontology.cancel').events.click();
+  assert.equal(h.ctx.knowledge.organizer.active, false);
+
+  // Open rules panel and delete rule while offline
+  all(h.root).find(e => e.classes.has('knowledge-rules-toggle')).events.click();
+  all(h.root).find(e => e.classes.has('knowledge-rule-delete')).events.click();
+  await flush();
+  assert.ok(h.calls.some(c => c.url.includes('/preferences/pref%3A1') && c.options.method === 'DELETE'));
 });
 
 test('coverage stays quiet when healthy, warns when truncated, and stale loads do not overwrite newer ones', async () => {
@@ -218,9 +345,9 @@ test('coverage stays quiet when healthy, warns when truncated, and stale loads d
 
 test('all knowledge i18n keys exist in both zh and en catalogs', () => {
   const dynamic = [
-    'claim.confirmed', 'claim.inferred', 'claim.candidate', 'claim.unclassified', 'claim.dismissed',
     'status.current', 'status.unavailable', 'status.truncated',
-    'clarify.llmUnavailable', 'clarify.budgetExceeded', 'clarify.invalidModelOutput', 'clarify.conflict'
+    'clarify.llmUnavailable', 'clarify.budgetExceeded', 'clarify.invalidModelOutput', 'clarify.conflict',
+    'clarify.timeout', 'clarify.requestFailed'
   ];
   const keys = [...source.matchAll(/"(ontology\.[\w.]+)"/g)].map(m => m[1]).filter(k => !k.endsWith('.')).concat(dynamic.map(k => 'ontology.' + k));
   for (const lang of ['en', 'zh']) {

@@ -71,7 +71,6 @@ var scheduledUiState = {
   initialized: false,
   lastTrigger: null,
   focusedTaskId: null,
-  runsCache: Object.create(null),
   cardBusy: Object.create(null),
   cardErrors: Object.create(null),
 };
@@ -174,16 +173,6 @@ function scheduledStatusPillClass(status, isRunning) {
   if (status === "DRAFT") return "is-draft";
   if (status === "PAUSED") return "is-paused";
   if (status === "DELETED") return "is-deleted";
-  return "";
-}
-
-function scheduledRunStatusClass(status) {
-  var upper = String(status || "").toUpperCase();
-  if (upper === "SUCCEEDED") return "is-succeeded";
-  if (upper === "FAILED") return "is-failed";
-  if (upper === "RUNNING") return "is-running";
-  if (upper === "CANCELLED") return "is-cancelled";
-  if (upper.indexOf("SKIPPED") === 0) return "is-skipped";
   return "";
 }
 
@@ -999,14 +988,6 @@ function markScheduledSessionRead(sessionId) {
   api.scheduledTasks("/sessions/" + encodeURIComponent(sessionId) + "/read", "POST").catch(function () {});
 }
 
-function loadScheduledTaskRuns(taskId) {
-  return api.scheduledTasks("/" + encodeURIComponent(taskId) + "/runs?limit=10&offset=0", "GET")
-    .then(function (resp) {
-      scheduledUiState.runsCache[taskId] = resp.runs || [];
-      if (state.scheduledTasksOpen) renderScheduledTasksModal();
-    }).catch(function () {});
-}
-
 function openScheduledTasksModal(trigger, focusTaskId) {
   var modal = document.getElementById("scheduled-tasks-modal");
   if (!modal) return;
@@ -1015,21 +996,7 @@ function openScheduledTasksModal(trigger, focusTaskId) {
   state.scheduledTasksOpen = true;
   modal.classList.remove("hidden");
   renderScheduledTasksModal();
-  if (focusTaskId) {
-    loadScheduledTaskRuns(focusTaskId);
-  } else {
-    (state.scheduledTasks || []).forEach(function (task) {
-      if (task && task.id) loadScheduledTaskRuns(task.id);
-    });
-  }
-  refreshScheduledTasks({ force: true }).then(function () {
-    if (!state.scheduledTasksOpen || focusTaskId) return;
-    (state.scheduledTasks || []).forEach(function (task) {
-      if (task && task.id && !Object.prototype.hasOwnProperty.call(scheduledUiState.runsCache, task.id)) {
-        loadScheduledTaskRuns(task.id);
-      }
-    });
-  });
+  refreshScheduledTasks({ force: true });
   var closeBtn = document.getElementById("scheduled-tasks-close-btn");
   if (closeBtn && typeof closeBtn.focus === "function") closeBtn.focus();
 }
@@ -1098,24 +1065,6 @@ function renderScheduledTasksModal() {
           return g.sourceId + " / " + g.toolName;
         }).join(", ");
         cardBody.appendChild(scheduledEl("div", t("scheduled.field.mcpGrants") + ": " + grantsText, "scheduled-detail-meta"));
-      }
-
-      var runs = scheduledUiState.runsCache[task.id];
-      if (Array.isArray(runs) && runs.length > 0) {
-        var runsDiv = scheduledEl("div", null, "scheduled-runs-list");
-        runs.forEach(function (r) {
-          var runRow = scheduledEl("div", null, "scheduled-run-row");
-          var runMeta = scheduledEl("span", null, "scheduled-run-meta");
-          runMeta.appendChild(scheduledEl("span", formatScheduledTimeText(r.startedAt) + " · " + r.triggerType));
-          if (r.errorCode) {
-            runMeta.appendChild(scheduledEl("span", "(" + r.errorCode + ")"));
-          }
-          runRow.appendChild(runMeta);
-          var statusCls = scheduledRunStatusClass(r.status);
-          runRow.appendChild(scheduledEl("span", r.status, "scheduled-run-status" + (statusCls ? " " + statusCls : "")));
-          runsDiv.appendChild(runRow);
-        });
-        cardBody.appendChild(runsDiv);
       }
       card.appendChild(cardBody);
       list.appendChild(card);

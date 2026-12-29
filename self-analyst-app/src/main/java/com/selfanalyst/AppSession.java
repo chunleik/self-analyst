@@ -145,11 +145,12 @@ public class AppSession implements AutoCloseable {
                     wikiSemanticIndex = new WikiSemanticIndex(config.wikiSemanticIndexDir(),
                             config.embeddingDimensions());
                     if (config.embeddingApiKey() != null && !config.embeddingApiKey().isBlank()) {
+                        var appConfig = userConfigStore.application(config);
                         embeddingClient = new OpenAiCompatibleEmbeddingClient(
                                 config.embeddingBaseUrl(), config.embeddingApiKey(),
                                 config.embeddingModel(), config.embeddingDimensions(),
                                 Duration.ofSeconds(30), config.embeddingSendEncodingFormat(),
-                                usageMeter);
+                                usageMeter, appConfig::currentProxy, com.selfanalyst.config.ModelProxy::selector);
                         log.info("Embedding client 已初始化 (model={})", config.embeddingModel());
                     }
                 } catch (Exception e) {

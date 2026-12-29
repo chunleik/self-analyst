@@ -91,4 +91,43 @@ class LlmSettingsServiceTest {
         assertFalse(Files.exists(store.filePath()));
     }
 
+    @Test void presetsIncludeGoogleAiStudioAndProxySupportsValidationAndCredentialGuard() throws Exception {
+        assertTrue(LlmSettingsService.presets().stream().anyMatch(p ->
+                "google-ai-studio".equals(p.get("id"))
+                        && "Google AI Studio".equals(p.get("name"))
+                        && "https://generativelanguage.googleapis.com/v1beta/openai".equals(p.get("baseUrl"))));
+
+        var store = new UserConfigStore(dir); var service = service(store);
+        assertEquals("system", service.read().fields().get("proxy").effectiveValue());
+
+        service.save(Map.of("updates", Map.of("proxy", "HTTP://127.0.0.1:7897/")));
+        assertEquals("http://127.0.0.1:7897", service.read().fields().get("proxy").effectiveValue());
+        assertEquals("http://127.0.0.1:7897", store.loadUser().getProperty("llm.proxy"));
+
+        for (String bad : List.of("", "socks5://127.0.0.1:7897", "http://user:pass@127.0.0.1:7897", "http://127.0.0.1")) {
+            IllegalArgumentException err = assertThrows(IllegalArgumentException.class,
+                    () -> service.save(Map.of("updates", Map.of("proxy", bad))));
+            assertEquals("proxy", err.getMessage());
+        }
+
+        // Changing proxy with keep credential is allowed for HTTPS same-baseUrl targets.
+        var httpsDraft = service.connection(Map.of("proxy", "direct"), false);
+        assertEquals("direct", httpsDraft.proxy());
+        assertEquals("private-environment-key", httpsDraft.apiKey());
+
+        // Plaintext HTTP target rejects changing proxy with keep credential.
+        service.save(Map.of("updates", Map.of("baseUrl", "http://example.invalid/v1", "proxy", "direct")));
+        IllegalArgumentException guard = assertThrows(IllegalArgumentException.class,
+                () -> service.connection(Map.of("proxy", "http://127.0.0.1:7897"), false));
+        assertEquals("credential_required", guard.getMessage());
+        var replaced = service.connection(Map.of("proxy", "http://127.0.0.1:7897",
+                "credential", Map.of("action", "replace", "value", "new-key")), false);
+        assertEquals("http://127.0.0.1:7897", replaced.proxy());
+        assertEquals("new-key", replaced.apiKey());
+
+        service.save(Map.of("reset", List.of("proxy")));
+        assertEquals("system", service.read().fields().get("proxy").effectiveValue());
+        assertFalse(store.loadUser().containsKey("llm.proxy"));
+    }
+
 }

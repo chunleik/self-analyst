@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.selfanalyst.config.ModelProxy;
 import io.agentscope.core.message.*;
 import io.agentscope.core.model.*;
 import reactor.core.Disposable;
@@ -48,12 +49,11 @@ public final class ChatGptResponsesModel implements Model, AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    private static final HttpClient HTTP = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final String model;
     private final Supplier<String> accessToken;
     private final URI endpoint;
     private final HttpClient client;
+    private final boolean ownsClient;
     private final Duration timeout;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Set<Runnable> active = ConcurrentHashMap.newKeySet();
@@ -63,17 +63,30 @@ public final class ChatGptResponsesModel implements Model, AutoCloseable {
     }
 
     public ChatGptResponsesModel(String model, Supplier<String> accessToken, Duration timeout) {
-        this(model, accessToken, ENDPOINT, HTTP, timeout);
+        this(model, accessToken, timeout, ModelProxy.DEFAULT);
+    }
+
+    public ChatGptResponsesModel(String model, Supplier<String> accessToken, Duration timeout, String proxySetting) {
+        this(model, accessToken, ENDPOINT, HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .proxy(ModelProxy.selector(proxySetting))
+                .followRedirects(HttpClient.Redirect.NEVER).build(), timeout, true);
     }
 
     // Test-only transport injection is deliberately not a public configurable bearer-token destination.
     ChatGptResponsesModel(String model, Supplier<String> accessToken, URI endpoint,
                           HttpClient client, Duration timeout) {
+        this(model, accessToken, endpoint, client, timeout, false);
+    }
+
+    private ChatGptResponsesModel(String model, Supplier<String> accessToken, URI endpoint,
+                                  HttpClient client, Duration timeout, boolean ownsClient) {
         if (model == null || model.isBlank()) throw failure(Code.INVALID_REQUEST);
         this.model = model;
         this.accessToken = Objects.requireNonNull(accessToken);
         this.endpoint = Objects.requireNonNull(endpoint);
         this.client = Objects.requireNonNull(client);
+        this.ownsClient = ownsClient;
         this.timeout = Objects.requireNonNull(timeout);
         if (client.followRedirects() != HttpClient.Redirect.NEVER || timeout.isNegative() || timeout.isZero())
             throw failure(Code.INVALID_REQUEST);
@@ -150,6 +163,7 @@ public final class ChatGptResponsesModel implements Model, AutoCloseable {
     @Override public void close() {
         closed.set(true);
         active.forEach(Runnable::run);
+        if (ownsClient) client.shutdownNow();
     }
 
     private record Request(ObjectNode body, Set<String> names) {}

@@ -165,8 +165,32 @@ class ConfigResolverTest {
     }
     @Test void policiesDistinguishHotAndStartupParameters() {
         ConfigPolicy.LLM.forEach(key -> assertFalse(ConfigPolicy.requiresRestart(key), key));
+        assertTrue(ConfigPolicy.LLM.contains("llm.proxy"));
         for (String key : List.of("llm.agent.maxIters", "agent.compaction.triggerTokens", "llm.budget.mode", "events.port"))
             assertTrue(ConfigPolicy.requiresRestart(key), key);
         assertFalse(ConfigPolicy.requiresRestart("unknown.key"));
+    }
+
+    @Test void llmProxyFollowsPriorityNormalizesAndRejectsInvalidValues() {
+        var defaultSnap = ConfigResolver.resolve(new Properties(), Map.of());
+        assertEquals("system", defaultSnap.config().llmProxy());
+        assertEquals("default", defaultSnap.values().get("llm.proxy").source());
+
+        var envSnap = ConfigResolver.resolve(new Properties(), Map.of("LLM_PROXY", "HTTP://127.0.0.1:7897/"));
+        assertEquals("http://127.0.0.1:7897", envSnap.config().llmProxy());
+        assertEquals("environment", envSnap.values().get("llm.proxy").source());
+
+        Properties user = new Properties();
+        user.setProperty("llm.proxy", "DIRECT");
+        var tomlSnap = ConfigResolver.resolve(user, Map.of("LLM_PROXY", "http://127.0.0.1:7897"));
+        assertEquals("direct", tomlSnap.config().llmProxy());
+        assertEquals("toml", tomlSnap.values().get("llm.proxy").source());
+
+        user.setProperty("llm.proxy", "");
+        assertThrows(IllegalArgumentException.class, () -> ConfigResolver.resolve(user, Map.of()));
+        user.setProperty("llm.proxy", "socks5://127.0.0.1:7897");
+        assertThrows(IllegalArgumentException.class, () -> ConfigResolver.resolve(user, Map.of()));
+        assertThrows(IllegalArgumentException.class,
+                () -> ConfigResolver.resolve(new Properties(), Map.of("LLM_PROXY", "http://user:pass@127.0.0.1:7897")));
     }
 }

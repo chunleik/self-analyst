@@ -88,7 +88,8 @@ public record Config(
         String llmProvider,
         String llmChatgptAccount,
         String llmChatgptModel,
-        boolean desktopKnowledgeEnabled) {
+        boolean desktopKnowledgeEnabled,
+        String llmProxy) {
 
     private static final Logger log = LoggerFactory.getLogger(Config.class);
 
@@ -120,6 +121,10 @@ public record Config(
             throw new IllegalArgumentException("Unsupported LLM provider");
         String chatgptAccount = values.get("llm.chatgpt-account", "");
         String chatgptModel = values.get("llm.chatgpt-model", "");
+        String rawProxy = userProps.containsKey("llm.proxy")
+                ? values.allowBlank("llm.proxy", ModelProxy.DEFAULT)
+                : values.get("llm.proxy", ModelProxy.DEFAULT);
+        String llmProxy = ModelProxy.normalize(rawProxy);
         double llmTemperature = parseDoubleOr(
                 values.get("llm.temperature", "0.7"), 0.7);
         if (llmTemperature < 0 || llmTemperature > 2) {
@@ -356,7 +361,7 @@ public record Config(
                 budgetMode, budgetDailyTokens, budgetWarnRatio,
                 appLanguage, LangResolver.resolve(appLanguage, Locale.getDefault()),
                 values.get("events.collection.excludeApps", ""), wikiExcludeApps, wikiExcludeSites, provider, chatgptAccount, chatgptModel,
-                desktopKnowledgeEnabled);
+                desktopKnowledgeEnabled, llmProxy);
     }
 
     /**
@@ -386,7 +391,7 @@ public record Config(
                 8, false, 30, 60000, 10, 12000,
                 4, "warn", 100000000L, 0.8,
                 "auto", LangResolver.resolve("auto", Locale.getDefault()),
-                "", "", "", "api-key", "", "", false);
+                "", "", "", "api-key", "", "", false, ModelProxy.DEFAULT);
     }
 
     /** Load the classpath {@code application.properties} defaults (empty if absent). */

@@ -69,4 +69,47 @@ class LlmConnectionProbeTest {
             mode.set(200); assertEquals("timeout", probe.run(connection, false).code());
         } finally { server.stop(0); pool.shutdownNow(); }
     }
+
+    @Test void routesRemoteProbeThroughConfiguredProxyAndKeepsLoopbackDirect() throws Exception {
+        var proxyHits = new java.util.concurrent.atomic.AtomicInteger();
+        var seenUri = new AtomicReference<String>();
+        var proxy = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        proxy.createContext("/", e -> {
+            proxyHits.incrementAndGet();
+            seenUri.set(e.getRequestURI().toString());
+            e.getRequestBody().readAllBytes();
+            byte[] bytes = "{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}".getBytes(StandardCharsets.UTF_8);
+            e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); e.close();
+        });
+        proxy.start();
+
+        var directHits = new java.util.concurrent.atomic.AtomicInteger();
+        var direct = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        direct.createContext("/", e -> {
+            directHits.incrementAndGet();
+            e.getRequestBody().readAllBytes();
+            byte[] bytes = "{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}".getBytes(StandardCharsets.UTF_8);
+            e.sendResponseHeaders(200, bytes.length); e.getResponseBody().write(bytes); e.close();
+        });
+        direct.start();
+
+        try {
+            String proxyUrl = "http://127.0.0.1:" + proxy.getAddress().getPort();
+            var probe = new LlmConnectionProbe();
+            var remoteConn = new LlmSettings("key", "http://mock-gemini.invalid/v1beta/openai", "gemini-4-hydrogen", 0.7,
+                    "api-key", "", "", proxyUrl);
+            assertTrue(probe.run(remoteConn, false).ok());
+            assertEquals(1, proxyHits.get());
+            assertTrue(seenUri.get().endsWith("/v1beta/openai/chat/completions"), seenUri.get());
+
+            var localConn = new LlmSettings("key", "http://127.0.0.1:" + direct.getAddress().getPort() + "/v1beta/openai",
+                    "gemini-4-hydrogen", 0.7, "api-key", "", "", proxyUrl);
+            assertTrue(probe.run(localConn, false).ok());
+            assertEquals(1, directHits.get());
+            assertEquals(1, proxyHits.get());
+        } finally {
+            proxy.stop(0);
+            direct.stop(0);
+        }
+    }
 }

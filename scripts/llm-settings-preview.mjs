@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.resolve(fileURLToPath(new URL('../self-analyst-app/src/main/resources/desktop-ui/', import.meta.url)));
-const fields = Object.fromEntries(Object.entries({ baseUrl: 'https://api.openai.com/v1', model: 'demo-model', temperature: 0.7 })
+const fields = Object.fromEntries(Object.entries({ baseUrl: 'https://api.openai.com/v1', model: 'demo-model', temperature: 0.7, proxy: 'system' })
   .map(([key, value]) => [key, { effectiveValue: value, savedValue: null, source: 'default' }]));
 const snapshot = { protocol: 'openai-completions', fields, credential: { configured: false, source: 'default', hasUserOverride: false },
   runtime: { application: { llm: { status: 'unavailable', activeWorkCount: 0 } } } };
@@ -15,7 +15,8 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/desktop/llm-settings/presets') return json(res, { presets: [
       { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
       { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' },
-      { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' }] });
+      { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },
+      { id: 'google-ai-studio', name: 'Google AI Studio', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' }] });
     if (url.pathname === '/desktop/llm-settings') {
       if (req.method === 'PUT') {
         let body = ''; for await (const chunk of req) body += chunk;

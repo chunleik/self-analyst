@@ -268,8 +268,16 @@ function mountHarness(handler, invoke = async () => {}) {
   h.node = selector => { const node = root.querySelector(selector); assert.ok(node, 'missing node: ' + selector); return node; };
   h.click = async action => { const node = h.node('[data-llm-action="' + action + '"]'); let prevented = false;
     root.events.click({ target: node, preventDefault() { prevented = true; } }); await flush(); return prevented; };
-  h.select = async (field, value) => { const node = h.node('[data-llm-field="' + field + '"]'); node.value = value;
-    root.events.change({ target: node }); await flush(); };
+  h.select = async (field, value) => {
+    const radio = field === 'provider' ? root.querySelector('[data-llm-provider-option="' + value + '"]') : null;
+    const node = radio || h.node('[data-llm-field="' + field + '"]');
+    if (!radio) node.value = value;
+    root.events.change({ target: node }); await flush();
+  };
+  h.input = async (selector, value) => {
+    const node = h.node(selector); node.value = value;
+    root.events.input({ target: node }); await flush();
+  };
   h.confirm = value => { confirm = value; };
   return h;
 }
@@ -397,6 +405,111 @@ test('native authorization validator uses a correctly escaped Rust backslash lit
   const native = fs.readFileSync(new URL('../../../../self-analyst-desktop/src-tauri/src/titlebar.rs', import.meta.url), 'utf8');
   const guard = native.match(/value\s*\.\s*chars\s*\(\s*\)\s*\.\s*any\s*\(\s*\|c\|\s*c\.is_ascii_control\(\)\s*\|\|\s*c\s*==\s*' '\s*\|\|\s*c\s*==\s*('[^'\r\n]*')\s*\)/);
   assert.ok(guard, 'native authorization URL character guard exists regardless of line wrapping');
+  assert.equal(guard[1].length > 0, true);
   const literal = guard[1];
   assert.deepEqual([...Buffer.from(literal)], [39, 92, 92, 39], 'Rust needs two source backslashes inside the character literal');
+});
+
+test('mounted compact card UI syncs provider cards, preset pills, inline inherit undo, temperature slider and runtime badge', async () => {
+  const h = mountHarness(path => {
+    if (path === '/presets') return Promise.resolve({ presets: [
+      { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
+      { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' },
+      { id: 'custom', name: 'custom', baseUrl: '' }
+    ] });
+    return undefined;
+  });
+  await flush();
+
+  // Header runtime pill reflects local runtime only; remote test result stays empty.
+  assert.equal(h.node('#llm-runtime-pill').hidden, false);
+  assert.equal(h.node('#llm-runtime-pill').attrs['data-tone'], 'success');
+  assert.equal(h.node('#llm-runtime-pill-text').textContent, 'llm · config.runtime.applied');
+  assert.equal(h.node('#llm-test-result').textContent, '');
+
+  // Provider radio cards reflect active provider and toggle cleanly.
+  assert.equal(h.node('[data-llm-mode-card="api-key"]').attrs['data-selected'], 'true');
+  assert.equal(h.node('[data-llm-mode-card="chatgpt"]').attrs['data-selected'], 'false');
+  await h.select('provider', 'chatgpt');
+  assert.equal(h.node('[data-llm-mode-card="chatgpt"]').attrs['data-selected'], 'true');
+  assert.equal(h.node('[data-llm-provider-option="chatgpt"]').checked, true);
+  await h.select('provider', 'api-key');
+
+  // Preset pill updates only baseUrl draft and highlights matched preset without saving or probing.
+  const openaiPill = h.node('[data-llm-preset-id="openai"]');
+  h.root.events.click({ target: openaiPill, preventDefault() {} }); await flush();
+  assert.equal(h.model.value('baseUrl'), 'https://api.openai.com/v1');
+  assert.equal(openaiPill.attrs['aria-pressed'], 'true');
+  assert.equal(openaiPill.attrs['data-active'], 'true');
+  assert.equal(h.calls.some(call => call[1] === 'PUT' || call[0] === '/test' || call[0] === '/discover-models'), false);
+
+  // Inline inherit and undo toggle disabled/reset state while preserving other drafts.
+  await h.input('[data-llm-field="model"]', 'edited-model');
+  await h.click('reset-baseUrl');
+  assert.equal(h.node('[data-llm-field="baseUrl"]').disabled, true);
+  assert.equal(h.node('[data-llm-field="baseUrl"]').attrs['data-reset'], 'true');
+  assert.equal(h.node('[data-llm-source="baseUrl"]').textContent, 'llm.inheritPending');
+  assert.equal(h.node('[data-llm-reset="baseUrl"]').dataset.llmAction, 'cancel-reset-baseUrl');
+  await h.click('cancel-reset-baseUrl');
+  assert.equal(h.node('[data-llm-field="baseUrl"]').disabled, false);
+  assert.equal(h.model.value('model'), 'edited-model');
+
+  // Temperature range slider updates numeric field; out-of-range numeric draft is preserved while slider clamps.
+  await h.input('[data-llm-range="temperature"]', '1.4');
+  assert.equal(h.model.value('temperature'), '1.4');
+  assert.equal(h.node('[data-llm-field="temperature"]').value, '1.4');
+  await h.input('[data-llm-field="temperature"]', '3');
+  assert.equal(h.model.value('temperature'), '3');
+  assert.equal(h.node('[data-llm-field="temperature"]').value, '3');
+  assert.equal(h.node('[data-llm-range="temperature"]').value, '2');
+
+  h.view.destroy();
+});
+
+test('mounted network proxy card is shared across providers, supports manual URL draft and reaches ChatGPT probes', async () => {
+  const h = mountHarness(path => {
+    if (path === '/presets') return Promise.resolve({ presets: [
+      { id: 'google-ai-studio', name: 'Google AI Studio', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+      { id: 'custom', name: 'custom', baseUrl: '' }
+    ] });
+    if (path === '/chatgpt/models') return Promise.resolve({ ok: true, models: [{ slug: 'gpt-x', displayName: 'GPT X' }] });
+    return undefined;
+  });
+  connected(h);
+  await flush();
+
+  // Google AI Studio preset selects the /v1beta/openai base URL.
+  const googlePill = h.node('[data-llm-preset-id="google-ai-studio"]');
+  h.root.events.click({ target: googlePill, preventDefault() {} }); await flush();
+  assert.equal(h.model.value('baseUrl'), 'https://generativelanguage.googleapis.com/v1beta/openai');
+
+  // Default proxy mode is system and hides the manual URL field.
+  assert.equal(h.node('[data-llm-proxy-mode]').value, 'system');
+  assert.equal(h.node('#llm-proxy-url-wrap').hidden, true);
+
+  // Switching to manual reveals the input and updates proxy draft.
+  const modeSelect = h.node('[data-llm-proxy-mode]');
+  modeSelect.value = 'manual';
+  h.root.events.change({ target: modeSelect }); await flush();
+  assert.equal(h.node('#llm-proxy-url-wrap').hidden, false);
+  await h.input('[data-llm-field="proxy"]', 'http://127.0.0.1:7897');
+  assert.equal(h.model.value('proxy'), 'http://127.0.0.1:7897');
+
+  // Switching provider to ChatGPT keeps the shared proxy card visible and forwards draft proxy on discovery.
+  await h.select('provider', 'chatgpt');
+  await h.select('chatgptAccount', 'account-a');
+  assert.equal(h.node('[data-llm-proxy-mode]').value, 'manual');
+  await h.click('discover');
+  assert.deepEqual(plain(h.calls.find(call => call[0] === '/chatgpt/models')[2]),
+    { accountId: 'account-a', proxy: 'http://127.0.0.1:7897' });
+
+  // Inline inherit and undo toggle disabled state on both proxy controls.
+  await h.click('reset-proxy');
+  assert.equal(h.node('[data-llm-proxy-mode]').disabled, true);
+  assert.equal(h.node('[data-llm-field="proxy"]').disabled, true);
+  assert.equal(h.node('[data-llm-reset="proxy"]').dataset.llmAction, 'cancel-reset-proxy');
+  await h.click('cancel-reset-proxy');
+  assert.equal(h.node('[data-llm-proxy-mode]').disabled, false);
+
+  h.view.destroy();
 });

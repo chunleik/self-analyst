@@ -98,12 +98,18 @@ public class SelfAnalystAgent implements AutoCloseable {
     }
     /** The SDK default follows redirects, which would change an approved mail-data recipient. */
     private static final class OwnedModelTransport implements AutoCloseable {
-        private final java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
-                .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
-                .connectTimeout(Duration.ofSeconds(30)).build();
-        private final io.agentscope.core.model.transport.JdkHttpTransport transport =
-                new io.agentscope.core.model.transport.JdkHttpTransport(client,
-                        io.agentscope.core.model.transport.HttpTransportConfig.defaults());
+        private final java.net.http.HttpClient client;
+        private final io.agentscope.core.model.transport.JdkHttpTransport transport;
+
+        private OwnedModelTransport(String proxySetting) {
+            this.client = java.net.http.HttpClient.newBuilder()
+                    .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
+                    .proxy(com.selfanalyst.config.ModelProxy.selector(proxySetting))
+                    .connectTimeout(Duration.ofSeconds(30)).build();
+            this.transport = new io.agentscope.core.model.transport.JdkHttpTransport(client,
+                    io.agentscope.core.model.transport.HttpTransportConfig.defaults());
+        }
+
         @Override public void close() { transport.close(); client.shutdownNow(); }
     }
     private final MemoryStore memory;
@@ -213,7 +219,7 @@ public class SelfAnalystAgent implements AutoCloseable {
                              UsageMeter usageMeter,
                              java.util.function.Supplier<com.selfanalyst.wiki.WikiPrivacyPolicy> privacy) throws IOException {
         this.startupConfig = config;
-        this.chatGptSessions = new ChatGptSessionService(config.memoryDir().resolve("chatgpt-auth"));
+        this.chatGptSessions = new ChatGptSessionService(config.memoryDir().resolve("chatgpt-auth"), this::currentProxySetting);
         this.configuration = userConfigStore == null ? null : userConfigStore.application(config);
         this.usageMeter = usageMeter;
         this.lang = config.effectiveLanguage();
@@ -254,7 +260,7 @@ public class SelfAnalystAgent implements AutoCloseable {
     }
 
     private AgentRuntime buildRuntime(LlmSettings settings) {
-        OwnedModelTransport ownedTransport = settings.usesChatGpt() ? null : new OwnedModelTransport();
+        OwnedModelTransport ownedTransport = settings.usesChatGpt() ? null : new OwnedModelTransport(settings.proxy());
         try {
         Config config = startupConfig;
         Model builtPlainModel;
@@ -266,9 +272,9 @@ public class SelfAnalystAgent implements AutoCloseable {
                 // Capture the account in the leased runtime; refresh never changes this identity.
                 java.util.function.Supplier<String> token = () -> chatGptSessions.accessToken(settings.chatgptAccount());
                 String selectedModel = settings.chatgptModel().isBlank() ? "UNCONFIGURED" : settings.chatgptModel();
-                chatModel = chatGptGate.guard(settings.chatgptAccount(), chatGptModel(selectedModel, token, false));
+                chatModel = chatGptGate.guard(settings.chatgptAccount(), chatGptModel(selectedModel, token, false, settings.proxy()));
                 // Plain/summary callers pass their own (often longer) timeout; do not cut them at 45s.
-                builtPlainModel = chatGptGate.guard(settings.chatgptAccount(), chatGptModel(selectedModel, token, true));
+                builtPlainModel = chatGptGate.guard(settings.chatgptAccount(), chatGptModel(selectedModel, token, true, settings.proxy()));
             } else {
             GenerateOptions.Builder chatOpts = GenerateOptions.builder()
                     .temperature(settings.temperature());
@@ -277,6 +283,7 @@ public class SelfAnalystAgent implements AutoCloseable {
                     .apiKey((settings.available() ? settings.apiKey() : "UNCONFIGURED"))
                     .modelName(settings.model())
                     .baseUrl(llmBaseUrl)
+                    .endpointPath("/chat/completions")
                     .generateOptions(chatOpts.build())
                     .build();
 
@@ -292,6 +299,7 @@ public class SelfAnalystAgent implements AutoCloseable {
                     .apiKey((settings.available() ? settings.apiKey() : "UNCONFIGURED"))
                     .modelName(settings.model())
                     .baseUrl(llmBaseUrl)
+                    .endpointPath("/chat/completions")
                     .stream(false)
                     .generateOptions(plainOpts.build())
                     .build();
@@ -351,8 +359,16 @@ public class SelfAnalystAgent implements AutoCloseable {
     }
 
     static ChatGptResponsesModel chatGptModel(String model, java.util.function.Supplier<String> token, boolean plain) {
+        return chatGptModel(model, token, plain, com.selfanalyst.config.ModelProxy.DEFAULT);
+    }
+
+    static ChatGptResponsesModel chatGptModel(String model, java.util.function.Supplier<String> token, boolean plain, String proxySetting) {
         return new ChatGptResponsesModel(model, token,
-                plain ? ChatGptResponsesModel.PLAIN_TIMEOUT : ChatGptResponsesModel.CHAT_TIMEOUT);
+                plain ? ChatGptResponsesModel.PLAIN_TIMEOUT : ChatGptResponsesModel.CHAT_TIMEOUT, proxySetting);
+    }
+
+    private String currentProxySetting() {
+        return runtimes != null ? runtimes.settings().proxy() : startupConfig.llmProxy();
     }
 
     private void selectRuntime(LlmRuntimeManager<AgentRuntime>.Lease lease) {

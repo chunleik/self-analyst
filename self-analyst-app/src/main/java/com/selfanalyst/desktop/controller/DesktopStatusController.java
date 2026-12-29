@@ -2,6 +2,7 @@ package com.selfanalyst.desktop.controller;
 
 import com.selfanalyst.config.Config;
 import com.selfanalyst.config.LlmSettings;
+import com.selfanalyst.config.ModelProxy;
 import com.selfanalyst.content.ContentWatcher;
 import com.selfanalyst.events.watcher.Watcher;
 import com.selfanalyst.events.watcher.WatcherManager;
@@ -244,12 +245,13 @@ public class DesktopStatusController implements AutoCloseable {
     }
 
     private boolean doCheckLlmAvailability(LlmSettings settings) {
-        try {
+        try (HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .proxy(ModelProxy.selector(settings.proxy()))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build()) {
             String baseUrl = settings.baseUrl();
             String url = baseUrl.endsWith("/") ? baseUrl + "models" : baseUrl + "/models";
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(10))
-                    .build();
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .timeout(Duration.ofSeconds(10))

@@ -2,6 +2,7 @@ package com.selfanalyst.chatgpt;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.selfanalyst.config.ModelProxy;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -58,9 +59,16 @@ public final class ChatGptSessionService implements AutoCloseable {
     private boolean ownsClient;
 
     public ChatGptSessionService(Path directory) {
-        this(directory, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
-                .followRedirects(HttpClient.Redirect.NEVER).build(), Clock.systemUTC(), Endpoints.production(), null);
-        ownsClient = true;
+        this(directory, () -> ModelProxy.DEFAULT);
+    }
+
+    public ChatGptSessionService(Path directory, java.util.function.Supplier<String> proxySupplier) {
+        this.store = new ChatGptCredentialStore(directory);
+        this.clock = Clock.systemUTC();
+        this.endpoints = Endpoints.production();
+        this.http = new ChatGptOAuthHttp(proxySupplier == null ? () -> ModelProxy.DEFAULT : proxySupplier, endpoints.origin);
+        this.verifier = new ChatGptIdTokenVerifier(http, endpoints.discovery, endpoints.issuer, clock);
+        this.ownsClient = true;
     }
 
     // Package-private test seam; production destinations cannot be selected by configuration or UI.

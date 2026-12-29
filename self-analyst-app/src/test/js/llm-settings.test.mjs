@@ -179,3 +179,64 @@ test('configuration modal no longer exposes Neo4j sync tab or script', async () 
   assert.doesNotMatch(html, /data-config-view="neo4j"/);
   assert.doesNotMatch(html, /neo4j-sync\.js/);
 });
+
+test('cancelInherit removes a single pending field reset, preserves other drafts and aborts stale probes', async () => {
+  let finish;
+  const h = setup(path => path === '/test' ? new Promise(resolve => { finish = resolve; }) : undefined);
+  await h.model.load();
+  h.model.change('model', 'custom-draft');
+  h.model.inherit('baseUrl');
+  assert.deepEqual(plain(h.model.reset), ['baseUrl']);
+  const pending = h.model.run('test');
+  const signal = h.calls.at(-1)[3];
+  h.model.cancelInherit('baseUrl');
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(plain(h.model.reset), []);
+  assert.equal(h.model.value('model'), 'custom-draft');
+  assert.equal(h.model.dirty(), true);
+  finish({ ok: true, code: 'success' }); await pending;
+  assert.deepEqual(plain(h.model.probe), {});
+  h.model.cancelInherit('temperature');
+  assert.deepEqual(plain(h.model.reset), []);
+});
+
+test('compact card layout styles are scoped to llm-settings without duplicate config-layout overrides', () => {
+  const llmCss = fs.readFileSync(new URL('../../main/resources/desktop-ui/llm-settings.css', import.meta.url), 'utf8');
+  const layoutCss = fs.readFileSync(new URL('../../main/resources/desktop-ui/config-layout.css', import.meta.url), 'utf8');
+  assert.match(llmCss, /@media\s*\(max-width:\s*740px\)/);
+  assert.match(llmCss, /@media\s*\(max-width:\s*620px\)/);
+  assert.match(llmCss, /\.llm-mode-grid/);
+  assert.match(llmCss, /\.llm-preset-bar/);
+  assert.match(llmCss, /\.llm-temp-range/);
+  assert.match(llmCss, /\.llm-grid-proxy/);
+  assert.doesNotMatch(layoutCss, /#llm-runtime\b/);
+  assert.doesNotMatch(layoutCss, /\.llm-form-section\b/);
+  assert.doesNotMatch(layoutCss, /\.llm-field-grid\b/);
+});
+
+test('proxy draft participates in save, probe, reset and stale-request invalidation', async () => {
+  let finish;
+  const h = setup((path, method) => {
+    if (method === 'PUT') return Promise.resolve({ settings: snapshot() });
+    if (path === '/test') return new Promise(resolve => { finish = resolve; });
+    return undefined;
+  });
+  await h.model.load();
+  assert.equal(h.model.value('proxy'), 'system');
+  h.model.change('proxy', 'http://127.0.0.1:7897');
+  assert.equal(h.model.dirty(), true);
+  const pending = h.model.run('test');
+  const sent = h.calls.at(-1)[2];
+  const signal = h.calls.at(-1)[3];
+  assert.equal(sent.proxy, 'http://127.0.0.1:7897');
+  h.model.change('proxy', 'direct');
+  assert.equal(signal.aborted, true);
+  finish({ ok: true, code: 'success' }); await pending;
+  assert.deepEqual(plain(h.model.probe), {});
+  await h.model.save();
+  assert.deepEqual(plain(h.calls.at(-1)[2]), { updates: { proxy: 'direct' }, reset: [], credential: { action: 'keep' } });
+  h.model.inherit('proxy');
+  await h.model.run('discover');
+  assert.equal('proxy' in h.calls.at(-1)[2], false);
+  assert.deepEqual(plain(h.calls.at(-1)[2].reset), ['proxy']);
+});

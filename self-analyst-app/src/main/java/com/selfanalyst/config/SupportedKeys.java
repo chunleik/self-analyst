@@ -44,9 +44,11 @@ public final class SupportedKeys {
         put("llm.provider", "api-key", KeyType.STRING);
         put("llm.chatgpt-account", "", KeyType.STRING);
         put("llm.chatgpt-model", "", KeyType.STRING);
+        put("llm.proxy", ModelProxy.DEFAULT, KeyType.STRING);
         describe("llm.provider", "对话认证方式：api-key 或 chatgpt。ChatGPT 凭据不写入此配置。", "Chat provider: api-key or chatgpt. OAuth credentials never belong in this configuration.");
         describe("llm.chatgpt-account", "已在模型设置中授权的 ChatGPT 账户标识。", "Identifier of a ChatGPT account authorized in model settings.");
         describe("llm.chatgpt-model", "该 ChatGPT 账户选择的模型，不影响 API Key 模型。", "Model selected for this ChatGPT account, independent of the API-key model.");
+        describe("llm.proxy", "模型相关请求的网络代理：system（跟随系统代理/环境变量）、direct（直连）或 http://host:port。保存后立即生效。", "Network proxy for model requests: system (OS/env proxy), direct, or http://host:port. Changes apply immediately.");
         put("llm.api-key", "", KeyType.STRING);
         put("llm.base-url", "https://api.openai.com/v1", KeyType.STRING);
         put("llm.model", "gpt-4o", KeyType.STRING);

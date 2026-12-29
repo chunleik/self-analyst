@@ -15,6 +15,7 @@ public final class ConfigApplicationService implements AutoCloseable {
     private final Map<String, String> running = new LinkedHashMap<>();
     private final String processId = UUID.randomUUID().toString();
     private final Config startup;
+    private final java.util.concurrent.atomic.AtomicReference<String> currentProxy;
     private long revision;
     private volatile boolean closed;
     private Function<LlmSettings, Pending> prepareRuntime;
@@ -42,12 +43,14 @@ public final class ConfigApplicationService implements AutoCloseable {
     public ConfigApplicationService(UserConfigStore store, Config startup, Map<String, String> environment) {
         this.store = store;
         this.startup = startup;
+        this.currentProxy = new java.util.concurrent.atomic.AtomicReference<>(startup.llmProxy());
         this.environment = Map.copyOf(environment);
         ConfigResolver.resolve(store.loadUser(), environment).values()
                 .forEach((key, value) -> running.put(key, value.value()));
         ConfigResolver.runtimeProperties(startup).forEach((key, value) -> running.put(key.toString(), value.toString()));
     }
     public Object commitLock() { return lock; }
+    public String currentProxy() { return currentProxy.get(); }
     public <T extends AutoCloseable> void attach(LlmRuntimeManager<T> runtime) {
         synchronized (lock) {
             prepareRuntime = settings -> {
@@ -148,6 +151,7 @@ public final class ConfigApplicationService implements AutoCloseable {
         try {
             if (prepareRuntime != null && !llm.equals(runtimeSettings.get())) pending = prepareRuntime.apply(llm);
             store.saveRaw(text);
+            currentProxy.set(proposed.config().llmProxy());
             if (pending != null) pending.publish();
             if (applyPrivacy != null) {
                 applyPrivacy.accept(proposed.config());

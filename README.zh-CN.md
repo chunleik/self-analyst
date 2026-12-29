@@ -28,7 +28,7 @@ SelfAnalyst 在本机记录你用过的应用、窗口标题和使用时长，�
   每条消息最多 4 个文件，单个不超过 10 MiB，合计不超过 25 MiB。也可以只发文件，再在同一会话中追问。
 - **[定时任务](openspec/specs/scheduled-tasks/spec.md)**　试试“每周五下午五点总结我这周的工作”。确认计划后保持应用运行，结果会发到会话中。
   外部 MCP 工具需要按任务单独授权。无人值守时不能访问邮箱或使用写入工具。
-- **[个人知识](docs/personal-ontology.md)**　按项目或日期浏览记录，回答几个问题就能批量归类，整理结果可预览、可撤销。
+- **[个人知识](docs/personal-ontology.md)**　在主工作区直接使用「AI 智能整理」，回答几个问题即可批量归类工作记录、管理已记住偏好规则，整理结果可预览、可撤销。
   “知识”页签默认隐藏，可在**配置 → 高级配置**中勾选“显示知识界面”，或设置 `desktop.knowledge.enabled = true`。
 
 ## 快速开始
@@ -78,10 +78,11 @@ ChatGPT 令牌保存在独立于 TOML 的文件中，仅当前用户有权访问
 | `llm.model` | `LLM_MODEL` | `gpt-4o` |
 | `llm.api-key` | `OPENAI_API_KEY` | 空 |
 | `llm.provider` | — | `api-key` |
+| `llm.proxy` | `LLM_PROXY` | `system` |
 | `events.mode` | `EVENTS_MODE` | `embedded` |
 | `events.port` | — | `5700` |
 
-保存模型设置后，新会话和摘要任务会采用新配置。ChatGPT 单独选择账户和模型，Embedding 使用独立的 API Key 配置。
+保存模型设置后，新会话和摘要任务会采用新配置。OpenAI-compatible Base URL 支持 `/v1` 以及 Google AI Studio（`https://generativelanguage.googleapis.com/v1beta/openai`）等非 `/v1` 路径前缀。`llm.proxy` 默认自动跟随系统代理或 `HTTPS_PROXY`/`HTTP_PROXY` 环境变量，也可设为 `direct` 或 `http://host:port`，作用于 API Key、ChatGPT 与 Embedding 远端请求（本机回环始终直连）。ChatGPT 单独选择账户和模型，Embedding 使用独立的 API Key 配置。
 切换界面语言时，将 `app.language` 设为 `auto`（默认）、`en` 或 `zh`，然后重启应用。详见[用户配置规格](openspec/specs/user-configuration/spec.md)。
 
 ## 开发与构建

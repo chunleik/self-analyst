@@ -36,8 +36,8 @@ These features are **not included in the v0.6.1 download**.
 - **[Scheduled tasks](openspec/specs/scheduled-tasks/spec.md)** — Try “Summarize my work every
   Friday at 5 PM.” Confirm the schedule and keep the app running to receive results in chat.
   External MCP tools require approval per task. Unattended runs cannot access mail or use write tools.
-- **[Knowledge](docs/personal-ontology.md)** — Browse by project or date, answer a few questions
-  to group activities, and preview or undo the changes. The tab is hidden by default.
+- **[Knowledge](docs/personal-ontology.md)** — Use the inline AI Organizer to answer a few questions,
+  group pending activities into projects, manage learned rules, and preview or undo batches. The tab is hidden by default.
   Select **Show Knowledge tab** in **Settings → Advanced configuration** or set `desktop.knowledge.enabled = true`.
 
 ## Quick start
@@ -94,11 +94,11 @@ app or restart the backend. The settings panel shows which changes require a res
 | `llm.model` | `LLM_MODEL` | `gpt-4o` |
 | `llm.api-key` | `OPENAI_API_KEY` | Empty |
 | `llm.provider` | — | `api-key` |
+| `llm.proxy` | `LLM_PROXY` | `system` |
 | `events.mode` | `EVENTS_MODE` | `embedded` |
 | `events.port` | — | `5700` |
 
-Saved model settings apply to new chats and summary jobs. ChatGPT uses its own account and model.
-Embeddings use a separate API key configuration. To switch languages, set `app.language` to
+Saved model settings apply to new chats and summary jobs. OpenAI-compatible Base URLs support `/v1` as well as non-`/v1` prefixes such as Google AI Studio (`https://generativelanguage.googleapis.com/v1beta/openai`). `llm.proxy` follows the OS or `HTTPS_PROXY`/`HTTP_PROXY` environment proxy by default, or accepts `direct` or `http://host:port` for API Key, ChatGPT, and Embedding remote requests (loopback targets always connect directly). ChatGPT uses its own account and model. Embeddings use a separate API key configuration. To switch languages, set `app.language` to
 `auto` (default), `en`, or `zh` and restart. See the [configuration reference](openspec/specs/user-configuration/spec.md).
 
 ## Development

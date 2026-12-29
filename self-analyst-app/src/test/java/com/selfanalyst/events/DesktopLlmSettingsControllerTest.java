@@ -55,7 +55,14 @@ class DesktopLlmSettingsControllerTest {
             assertEquals("new", body.path("settings").path("fields").path("model").path("effectiveValue").asText());
             assertTrue(store.readRaw().startsWith("# keep"));
             assertEquals("private-test-key", store.loadUser().getProperty("llm.api-key"));
-            assertEquals(200, send(client, base, "/presets", "GET", null).statusCode());
+            var presets = send(client, base, "/presets", "GET", null);
+            assertEquals(200, presets.statusCode());
+            assertTrue(presets.body().contains("https://generativelanguage.googleapis.com/v1beta/openai"));
+            var proxySaved = send(client, base, "", "PUT", "{\"updates\":{\"proxy\":\"http://127.0.0.1:7897\"}}");
+            assertEquals(200, proxySaved.statusCode(), proxySaved.body());
+            assertEquals("http://127.0.0.1:7897", new ObjectMapper().readTree(proxySaved.body())
+                    .path("settings").path("fields").path("proxy").path("effectiveValue").asText());
+            assertEquals(400, send(client, base, "", "PUT", "{\"updates\":{\"proxy\":\"socks5://127.0.0.1:7897\"}}").statusCode());
             assertEquals(400, send(client, base, "", "PUT", "{\"protocol\":\"anthropic\"}").statusCode());
             String before = store.readRaw();
             response = send(client, base, "/test", "POST", "{\"baseUrl\":\"http://127.0.0.1:9\",\"model\":\"x\"}");

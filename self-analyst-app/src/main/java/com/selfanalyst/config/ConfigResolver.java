@@ -9,6 +9,10 @@ public final class ConfigResolver {
             Map.entry("llm.base-url", "LLM_BASE_URL"),
             Map.entry("llm.model", "LLM_MODEL"),
             Map.entry("llm.temperature", "LLM_TEMPERATURE"),
+            Map.entry("llm.provider", "LLM_PROVIDER"),
+            Map.entry("llm.cli-backend", "LLM_CLI_BACKEND"),
+            Map.entry("llm.cli-command", "LLM_CLI_COMMAND"),
+            Map.entry("llm.cli-model", "LLM_CLI_MODEL"),
             Map.entry("llm.proxy", "LLM_PROXY"),
             Map.entry("events.base-url", "EVENTS_BASE_URL"),
             Map.entry("events.timeout", "EVENTS_TIMEOUT"),
@@ -133,6 +137,9 @@ public final class ConfigResolver {
         effective("llm.provider", config.llmProvider());
         effective("llm.chatgpt-account", config.llmChatgptAccount());
         effective("llm.chatgpt-model", config.llmChatgptModel());
+        effective("llm.cli-backend", config.llmCliBackend());
+        effective("llm.cli-command", config.llmCliCommand());
+        effective("llm.cli-model", config.llmCliModel());
         effective("llm.proxy", config.llmProxy());
         effective("llm.api-key", String.valueOf(config.llmApiKey()));
         effective("llm.base-url", String.valueOf(config.llmBaseUrl()));

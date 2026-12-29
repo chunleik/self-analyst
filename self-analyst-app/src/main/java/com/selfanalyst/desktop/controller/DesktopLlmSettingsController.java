@@ -11,7 +11,7 @@ public final class DesktopLlmSettingsController {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> CODES = Set.of("baseUrl", "model", "temperature", "credential",
             "invalid_request", "unsupported_field", "unsupported_toml_edit", "credential_required",
-            "provider", "chatgptAccount", "chatgptModel", "proxy");
+            "provider", "chatgptAccount", "chatgptModel", "cliBackend", "cliCommand", "cliModel", "proxy");
     private final LlmSettingsService service;
     private final LlmConnectionProbe probe;
     public DesktopLlmSettingsController(ConfigApplicationService configuration) {
@@ -19,7 +19,9 @@ public final class DesktopLlmSettingsController {
         probe = new LlmConnectionProbe();
     }
     public void get(Context ctx) { respond(ctx, service::read); }
-    public void presets(Context ctx) { ctx.json(Map.of("presets", LlmSettingsService.presets())); }
+    public void presets(Context ctx) {
+        ctx.json(Map.of("presets", LlmSettingsService.presets(), "cliBackends", LlmSettingsService.cliBackends()));
+    }
     public void put(Context ctx) { respond(ctx, () -> service.save(body(ctx))); }
     public void test(Context ctx) { respond(ctx, () -> probe.run(service.connection(body(ctx), false), false)); }
     public void discover(Context ctx) { respond(ctx, () -> probe.run(service.connection(body(ctx), true), true)); }

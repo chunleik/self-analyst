@@ -44,10 +44,16 @@ public final class SupportedKeys {
         put("llm.provider", "api-key", KeyType.STRING);
         put("llm.chatgpt-account", "", KeyType.STRING);
         put("llm.chatgpt-model", "", KeyType.STRING);
+        put("llm.cli-backend", com.selfanalyst.llm.cli.CliBackend.DEFAULT_ID, KeyType.STRING);
+        put("llm.cli-command", "", KeyType.STRING);
+        put("llm.cli-model", "", KeyType.STRING);
         put("llm.proxy", ModelProxy.DEFAULT, KeyType.STRING);
-        describe("llm.provider", "对话认证方式：api-key 或 chatgpt。ChatGPT 凭据不写入此配置。", "Chat provider: api-key or chatgpt. OAuth credentials never belong in this configuration.");
+        describe("llm.provider", "对话连接方式：api-key、chatgpt 或 cli。ChatGPT 与 CLI 凭据不写入此配置。", "Chat provider: api-key, chatgpt, or cli. OAuth and external CLI credentials never belong in this configuration.");
         describe("llm.chatgpt-account", "已在模型设置中授权的 ChatGPT 账户标识。", "Identifier of a ChatGPT account authorized in model settings.");
         describe("llm.chatgpt-model", "该 ChatGPT 账户选择的模型，不影响 API Key 模型。", "Model selected for this ChatGPT account, independent of the API-key model.");
+        describe("llm.cli-backend", "CLI 模式使用的内置本地 AI CLI 预设：codex、antigravity 或 claude。", "Built-in local AI CLI backend for CLI mode: codex, antigravity, or claude.");
+        describe("llm.cli-command", "CLI 可执行文件绝对路径覆盖；留空时自动探测本机安装，禁止通用 shell 与 UNC 路径。", "Optional absolute path override for the CLI executable; leave blank for auto-detection. Shells and UNC paths are rejected.");
+        describe("llm.cli-model", "CLI 模式使用的模型 ID；留空时采用目标 CLI 默认模型，不影响 API Key 或 ChatGPT 模型。", "Optional model ID for CLI mode; leave blank to use the CLI's default model, independent of API-key and ChatGPT models.");
         describe("llm.proxy", "模型相关请求的网络代理：system（跟随系统代理/环境变量）、direct（直连）或 http://host:port。保存后立即生效。", "Network proxy for model requests: system (OS/env proxy), direct, or http://host:port. Changes apply immediately.");
         put("llm.api-key", "", KeyType.STRING);
         put("llm.base-url", "https://api.openai.com/v1", KeyType.STRING);

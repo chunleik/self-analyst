@@ -2,16 +2,23 @@ package com.selfanalyst.llm.settings;
 
 import com.selfanalyst.config.LlmSettings;
 import com.selfanalyst.config.ModelProxy;
+import com.selfanalyst.llm.cli.CliBackend;
 import java.io.IOException;
 import java.net.URI;
 import java.util.*;
 
 public final class LlmSettingsService {
-    private static final Map<String, String> FIELDS = Map.of(
-            "baseUrl", "llm.base-url", "model", "llm.model",
-            "temperature", "llm.temperature", "provider", "llm.provider",
-            "chatgptAccount", "llm.chatgpt-account", "chatgptModel", "llm.chatgpt-model",
-            "proxy", "llm.proxy");
+    private static final Map<String, String> FIELDS = Map.ofEntries(
+            Map.entry("baseUrl", "llm.base-url"),
+            Map.entry("model", "llm.model"),
+            Map.entry("temperature", "llm.temperature"),
+            Map.entry("provider", "llm.provider"),
+            Map.entry("chatgptAccount", "llm.chatgpt-account"),
+            Map.entry("chatgptModel", "llm.chatgpt-model"),
+            Map.entry("cliBackend", "llm.cli-backend"),
+            Map.entry("cliCommand", "llm.cli-command"),
+            Map.entry("cliModel", "llm.cli-model"),
+            Map.entry("proxy", "llm.proxy"));
     private final LlmSettingsRepository repository;
     public LlmSettingsService(LlmSettingsRepository repository) { this.repository = repository; }
 
@@ -44,7 +51,9 @@ public final class LlmSettingsService {
                 };
                 fields.put(name, new FieldState(value, user.getProperty(key), resolved.values().get(key).source()));
             });
-            return new Snapshot(settings.usesChatGpt() ? "openai-responses" : "openai-completions", fields,
+            String protocol = settings.usesChatGpt() ? "openai-responses"
+                    : settings.usesCli() ? "cli" : "openai-completions";
+            return new Snapshot(protocol, fields,
                     new CredentialState(settings.apiKeyConfigured(), resolved.values().get("llm.api-key").source(),
                             user.containsKey("llm.api-key")), repository.runtime());
         }
@@ -117,14 +126,37 @@ public final class LlmSettingsService {
                 Map.of("id", "custom", "name", "custom", "baseUrl", ""));
     }
 
+    public static List<Map<String, String>> cliBackends() {
+        return Arrays.stream(CliBackend.values())
+                .map(b -> Map.of("id", b.id(), "name", b.displayName(), "binary", b.defaultBinary()))
+                .toList();
+    }
+
     private static String normalize(String name, Object value) {
         if (name.equals("provider")) {
-            if (!(value instanceof String provider) || !Set.of("api-key", "chatgpt").contains(provider)) throw invalid("provider");
+            if (!(value instanceof String provider) || !Set.of("api-key", "chatgpt", "cli").contains(provider)) throw invalid("provider");
             return provider;
         }
         if (name.equals("chatgptAccount") || name.equals("chatgptModel")) {
             if (!(value instanceof String s) || s.length() > 256 || s.chars().anyMatch(Character::isISOControl)) throw invalid(name);
             return s.trim();
+        }
+        if (name.equals("cliBackend")) {
+            if (!(value instanceof String s)) throw invalid("cliBackend");
+            try { return CliBackend.normalizeId(s); }
+            catch (IllegalArgumentException ignored) { throw invalid("cliBackend"); }
+        }
+        if (name.equals("cliCommand")) {
+            if (value == null) return "";
+            if (!(value instanceof String s)) throw invalid("cliCommand");
+            try { return CliBackend.normalizeCommandOverride(s); }
+            catch (IllegalArgumentException ignored) { throw invalid("cliCommand"); }
+        }
+        if (name.equals("cliModel")) {
+            if (value == null) return "";
+            if (!(value instanceof String s)) throw invalid("cliModel");
+            try { return CliBackend.normalizeModel(s); }
+            catch (IllegalArgumentException ignored) { throw invalid("cliModel"); }
         }
         if (name.equals("proxy")) return proxy(value);
         if (name.equals("baseUrl")) return baseUrl(value);
@@ -141,6 +173,12 @@ public final class LlmSettingsService {
         baseUrl(settings.baseUrl());
         string(settings.model(), "model");
         proxy(settings.proxy());
+        try { CliBackend.normalizeId(settings.cliBackend()); }
+        catch (IllegalArgumentException ignored) { throw invalid("cliBackend"); }
+        try { CliBackend.normalizeCommandOverride(settings.cliCommand()); }
+        catch (IllegalArgumentException ignored) { throw invalid("cliCommand"); }
+        try { CliBackend.normalizeModel(settings.cliModel()); }
+        catch (IllegalArgumentException ignored) { throw invalid("cliModel"); }
         if (settings.usesChatGpt()) {
             string(settings.chatgptAccount(), "chatgptAccount");
             string(settings.chatgptModel(), "chatgptModel");

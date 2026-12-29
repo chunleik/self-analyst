@@ -89,7 +89,10 @@ public record Config(
         String llmChatgptAccount,
         String llmChatgptModel,
         boolean desktopKnowledgeEnabled,
-        String llmProxy) {
+        String llmProxy,
+        String llmCliBackend,
+        String llmCliCommand,
+        String llmCliModel) {
 
     private static final Logger log = LoggerFactory.getLogger(Config.class);
 
@@ -116,11 +119,19 @@ public record Config(
         String baseUrl = values.get("llm.base-url",
                 "https://api.openai.com/v1");
         String model = values.get("llm.model", "gpt-4o");
-        String provider = values.get("llm.provider", "api-key");
-        if (!java.util.Set.of("api-key", "chatgpt").contains(provider))
+        String provider = values.get("llm.provider", "api-key").trim().toLowerCase(Locale.ROOT);
+        if (!java.util.Set.of("api-key", "chatgpt", "cli").contains(provider))
             throw new IllegalArgumentException("Unsupported LLM provider");
         String chatgptAccount = values.get("llm.chatgpt-account", "");
         String chatgptModel = values.get("llm.chatgpt-model", "");
+        String rawCliBackend = userProps.containsKey("llm.cli-backend")
+                ? values.allowBlank("llm.cli-backend", com.selfanalyst.llm.cli.CliBackend.DEFAULT_ID)
+                : values.get("llm.cli-backend", com.selfanalyst.llm.cli.CliBackend.DEFAULT_ID);
+        String llmCliBackend = com.selfanalyst.llm.cli.CliBackend.normalizeId(rawCliBackend);
+        String llmCliCommand = com.selfanalyst.llm.cli.CliBackend.normalizeCommandOverride(
+                values.allowBlank("llm.cli-command", ""));
+        String llmCliModel = com.selfanalyst.llm.cli.CliBackend.normalizeModel(
+                values.allowBlank("llm.cli-model", ""));
         String rawProxy = userProps.containsKey("llm.proxy")
                 ? values.allowBlank("llm.proxy", ModelProxy.DEFAULT)
                 : values.get("llm.proxy", ModelProxy.DEFAULT);
@@ -361,7 +372,7 @@ public record Config(
                 budgetMode, budgetDailyTokens, budgetWarnRatio,
                 appLanguage, LangResolver.resolve(appLanguage, Locale.getDefault()),
                 values.get("events.collection.excludeApps", ""), wikiExcludeApps, wikiExcludeSites, provider, chatgptAccount, chatgptModel,
-                desktopKnowledgeEnabled, llmProxy);
+                desktopKnowledgeEnabled, llmProxy, llmCliBackend, llmCliCommand, llmCliModel);
     }
 
     /**
@@ -391,7 +402,8 @@ public record Config(
                 8, false, 30, 60000, 10, 12000,
                 4, "warn", 100000000L, 0.8,
                 "auto", LangResolver.resolve("auto", Locale.getDefault()),
-                "", "", "", "api-key", "", "", false, ModelProxy.DEFAULT);
+                "", "", "", "api-key", "", "", false, ModelProxy.DEFAULT,
+                com.selfanalyst.llm.cli.CliBackend.DEFAULT_ID, "", "");
     }
 
     /** Load the classpath {@code application.properties} defaults (empty if absent). */
@@ -468,7 +480,7 @@ public record Config(
     public void validate() {
         if (!LlmSettings.from(this).available()) {
             throw new IllegalStateException(
-                    "LLM connection not configured. Configure an API key or select a ChatGPT account and model in model settings.");
+                    "LLM connection not configured. Configure an API key, select a ChatGPT account and model, or configure an installed CLI backend in model settings.");
         }
     }
 }

@@ -130,4 +130,34 @@ class LlmSettingsServiceTest {
         assertFalse(store.loadUser().containsKey("llm.proxy"));
     }
 
+    @Test void cliProviderSavesIndependentlyAllowsBlankModelAndValidatesInputs() throws Exception {
+        var store = new UserConfigStore(dir);
+        var service = service(store);
+        store.saveRaw("# keep\n[llm]\napi-key='private-api-key'\nmodel='api-model'\ntemperature=0.4\n");
+
+        service.save(Map.of("updates", Map.of(
+                "provider", "cli",
+                "cliBackend", "antigravity",
+                "cliModel", "")));
+        var snap = service.read();
+        assertEquals("cli", snap.protocol());
+        assertEquals("cli", snap.fields().get("provider").effectiveValue());
+        assertEquals("antigravity", snap.fields().get("cliBackend").effectiveValue());
+        assertEquals("", snap.fields().get("cliModel").effectiveValue());
+        assertEquals("api-model", snap.fields().get("model").effectiveValue());
+        assertEquals(0.4, snap.fields().get("temperature").effectiveValue());
+        assertEquals("private-api-key", store.loadUser().getProperty("llm.api-key"));
+        assertTrue(store.readRaw().startsWith("# keep"));
+
+        assertEquals("cliBackend", assertThrows(IllegalArgumentException.class,
+                () -> service.save(Map.of("updates", Map.of("cliBackend", "invalid")))).getMessage());
+        assertEquals("cliCommand", assertThrows(IllegalArgumentException.class,
+                () -> service.save(Map.of("updates", Map.of("cliCommand", "relative/cli.exe")))).getMessage());
+        assertEquals("cliModel", assertThrows(IllegalArgumentException.class,
+                () -> service.save(Map.of("updates", Map.of("cliModel", "--bad-flag")))).getMessage());
+
+        service.save(Map.of("reset", List.of("cliBackend", "cliModel")));
+        assertEquals("codex", service.read().fields().get("cliBackend").effectiveValue());
+    }
+
 }

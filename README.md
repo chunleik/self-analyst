@@ -47,12 +47,14 @@ These features are **not included in the v0.6.1 download**.
    Both include Java. There is no macOS package yet.
 2. Open **Dashboard** to review activity as it accumulates. Use **Settings → Privacy** to exclude
    sensitive apps and sites. Closing the window leaves the app running. Quit from the system tray.
-3. For chat and AI summaries, open **Settings → Model settings**. Enter an **API Key** or choose
-   **ChatGPT sign-in** (preview) and authorize in your browser. Select a model and click **Save and apply**.
+3. For chat and AI summaries, open **Settings → Model settings**. Enter an **API Key**, choose
+   **ChatGPT sign-in** (preview) and authorize in your browser, or choose **CLI Mode** to invoke an installed local
+   Codex CLI, Antigravity CLI (`agy`), or Claude Code CLI. Select a model (optional in CLI mode) and click **Save and apply**.
 4. In **Chat**, try “What took the most time today?” Then ask “Turn that into a short work log.”
 
 ChatGPT sign-in depends on account eligibility and model access. A subscription provides no API credit.
 Signing in alone does not verify that the selected model can respond.
+CLI mode reuses the installed CLI's own sign-in and quota, runs each invocation inside an empty sandbox directory with built-in CLI file/shell tools disabled, and never reads third-party credential files.
 The optional generation test consumes service usage. See [model settings](docs/llm-settings.md).
 
 > **Before upgrading**, quit the app and [back up your data](docs/runtime-storage.md).
@@ -93,12 +95,15 @@ app or restart the backend. The settings panel shows which changes require a res
 | `llm.base-url` | `LLM_BASE_URL` | `https://api.openai.com/v1` |
 | `llm.model` | `LLM_MODEL` | `gpt-4o` |
 | `llm.api-key` | `OPENAI_API_KEY` | Empty |
-| `llm.provider` | — | `api-key` |
+| `llm.provider` | `LLM_PROVIDER` | `api-key` |
+| `llm.cli-backend` | `LLM_CLI_BACKEND` | `codex` |
+| `llm.cli-command` | `LLM_CLI_COMMAND` | Empty |
+| `llm.cli-model` | `LLM_CLI_MODEL` | Empty |
 | `llm.proxy` | `LLM_PROXY` | `system` |
 | `events.mode` | `EVENTS_MODE` | `embedded` |
 | `events.port` | — | `5700` |
 
-Saved model settings apply to new chats and summary jobs. OpenAI-compatible Base URLs support `/v1` as well as non-`/v1` prefixes such as Google AI Studio (`https://generativelanguage.googleapis.com/v1beta/openai`). `llm.proxy` follows the OS or `HTTPS_PROXY`/`HTTP_PROXY` environment proxy by default, or accepts `direct` or `http://host:port` for API Key, ChatGPT, and Embedding remote requests (loopback targets always connect directly). ChatGPT uses its own account and model. Embeddings use a separate API key configuration. To switch languages, set `app.language` to
+Saved model settings apply to new chats and summary jobs. OpenAI-compatible Base URLs support `/v1` as well as non-`/v1` prefixes such as Google AI Studio (`https://generativelanguage.googleapis.com/v1beta/openai`). `llm.proxy` follows the OS or `HTTPS_PROXY`/`HTTP_PROXY` environment proxy by default, or accepts `direct` or `http://host:port` for API Key, ChatGPT, CLI subprocess proxy env, and Embedding remote requests (loopback targets always connect directly). ChatGPT uses its own account and model, CLI mode uses its own built-in preset, optional absolute executable override, and optional model, and Embeddings always use a separate API key configuration. To switch languages, set `app.language` to
 `auto` (default), `en`, or `zh` and restart. See the [configuration reference](openspec/specs/user-configuration/spec.md).
 
 ## Development

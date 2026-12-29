@@ -34,4 +34,20 @@ class LlmTomlEditorTest {
         assertEquals("1", TomlSupport.parseAndFlatten(result).get("llm.temperature"));
         assertEquals("http://127.0.0.1:7897", TomlSupport.parseAndFlatten(result).get("llm.proxy"));
     }
+    @Test void editsCliKeysWithoutClobberingApiKeyOrComments() {
+        String text = "# keep\n[llm]\nmodel='gpt-4o'\ntemperature=0.7\n";
+        String edited = LlmTomlEditor.edit(text, Map.of(
+                "llm.provider", "cli",
+                "llm.cli-backend", "antigravity",
+                "llm.cli-command", "C:\\Tools\\agy.exe",
+                "llm.cli-model", "gemini-4-neon"));
+        assertTrue(edited.startsWith("# keep\n"));
+        var flat = TomlSupport.parseAndFlatten(edited);
+        assertEquals("cli", flat.get("llm.provider"));
+        assertEquals("antigravity", flat.get("llm.cli-backend"));
+        assertEquals("C:\\Tools\\agy.exe", flat.get("llm.cli-command"));
+        assertEquals("gemini-4-neon", flat.get("llm.cli-model"));
+        assertEquals("gpt-4o", flat.get("llm.model"));
+        assertEquals("0.7", flat.get("llm.temperature"));
+    }
 }

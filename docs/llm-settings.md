@@ -1,8 +1,8 @@
 # 模型设置指南
 
-点击桌面右上角配置按钮，默认进入“模型设置”。可选择 **API Key** 或 **ChatGPT 登录**，
-供聊天、摘要和现有 Agent 运行时使用。同一时间只有一个活动连接；可以保留一个 API Key 连接及多个
-ChatGPT 账户，切换时不会删除另一种方式的凭据。不提供自动供应商回退、原生 Anthropic/Gemini 协议或模型路由。
+点击桌面右上角配置按钮，默认进入“模型设置”。可选择 **API Key**、**ChatGPT 登录**或 **CLI 模式**，
+供聊天、定时任务、摘要、上下文压缩和现有 Agent 运行时使用。同一时间只有一个活动连接；可以同时保留一个 API Key 连接、多个
+ChatGPT 账户以及 CLI 模式配置，切换时不会删除另一种方式的设置或凭据。不提供自动供应商回退、原生 Anthropic/Gemini HTTP 协议或模型路由。
 
 ## API Key：配置与验证
 
@@ -17,16 +17,16 @@ ChatGPT 账户，切换时不会删除另一种方式的凭据。不提供自动
 目录包含的模型不一定支持聊天。测试通过只证明当前草稿能完成该短提示生成请求，不保证全部工具调用
 或后续长对话成功；保存不依赖测试成功。测试最多等待 15 秒，响应最多读取 1 MiB，不跟随携带凭据的重定向。
 
-## 网络代理（API Key / ChatGPT / Embedding 共用）
+## 网络代理（API Key / ChatGPT / CLI / Embedding 共用）
 
 配置键为 `llm.proxy`（默认 `system`，环境变量兜底 `LLM_PROXY`），可在模型设置的“网络代理”区块中切换，保存后热生效且无需重启：
 
 - **`system`（跟随系统代理 / 环境变量，默认）**：对非回环目标依次按 `NO_PROXY`/`no_proxy` → `HTTPS_PROXY`/`HTTP_PROXY` → Windows 当前用户系统代理设置（启用状态、HTTP/HTTPS 代理及绕过规则）→ JVM 代理属性解析 HTTP 代理。
-- **`direct`（直连）**：忽略环境变量与系统代理，直接连接目标服务。
+- **`direct`（直连）**：忽略环境变量与系统代理，直接连接目标服务（CLI 模式会清除子进程的代理环境变量）。
 - **手动 HTTP 代理（`http://host:port`）**：显式指定无凭据 HTTP 代理（如本机混合代理端口 `http://127.0.0.1:7897`）；不支持 `socks5://`、带用户名/密码的代理 URL 或 `https://` 代理协议。
 
 适用边界与安全约束：
-- 覆盖范围包括 API Key 对话/摘要/探活/状态检查、ChatGPT OAuth 授权/目录/Responses 推理以及已启用的 Embedding 客户端与连接检查；不会自动启用原本禁用的 Embedding。
+- 覆盖范围包括 API Key 对话/摘要/探活/状态检查、ChatGPT OAuth 授权/目录/Responses 推理、CLI 子进程代理环境变量透传（实际遵守情况取决于目标 CLI）以及已启用的 Embedding 客户端与连接检查；不会自动启用原本禁用的 Embedding。
 - 发往 `localhost`、`127.0.0.1`、`::1` 等本机回环地址的请求始终直连。
 - 本地事件查询、外部 MCP 固定 IP 连接与 Langfuse 开发者观测传输不走 `llm.proxy`。
 - 当 API Key Base URL 使用明文 `http://` 且仅修改草稿代理时，测试/发现会要求重新输入密钥，避免未经确认将明文凭据发往新代理。
@@ -63,9 +63,25 @@ ChatGPT 使用固定的 OpenAI Responses 接口，不使用 API Key 表单中的
 若页面提示远端撤销未确认，请在 OpenAI 账户中检查已连接应用。本地聊天、独立 API Key、其他账户和重新授权
 所需的注册信息会保留。已发出的请求不一定能被撤回。放弃模型草稿或切换至 API Key 不等于断开已授权账户。
 
+## CLI 模式：本机 AI CLI 调用与隔离边界
+
+CLI 模式通过受控子进程调用本机已安装的 AI CLI，复用该 CLI 自身的登录态与订阅额度，无需额外维护本地反代或 API Key。首期内置 3 个强类型预设（暂不开放任意自定义命令模板）：
+
+- **Codex CLI（`codex`）**：非交互 `codex exec --ephemeral --json --sandbox read-only ...`；支持无头临时图片传递；不支持在线模型目录发现（可留空使用默认模型或手工输入）。
+- **Antigravity CLI（`antigravity` / `agy`）**：非交互 `agy --print --output-format stream-json --sandbox --mode plan ...`；支持点击“加载模型列表”通过 `agy models` 发现可用模型；不支持无头图片输入（发送图片时明确提示 `CHAT_IMAGE_UNSUPPORTED`）。
+- **Claude Code CLI（`claude`）**：非交互 `claude -p --output-format stream-json --tools "" --strict-mcp-config ...`；不支持模型目录发现与无头图片输入。
+
+使用与安全边界：
+1. 选择“CLI 模式”并挑选内置 CLI 预设；可执行文件路径留空时自动探测本机安装，也可填写本机绝对路径覆盖（禁止通用 shell、脚本和 UNC 路径；Windows 上对已知 npm `.cmd` shim 仅做同包只读解包并通过原生二进制或本地 `node.exe` 参数数组直接拉起，绝不经过 `cmd.exe`/`powershell`）。
+2. 打开或点击“重新检测”仅执行本地轻量可执行文件与 `--version` 检查，不发起模型推理、不消耗额度，也不等同于已登录或生成测试通过。
+3. 模型 ID 可留空以使用对应 CLI 默认模型，或手工输入（不允许空白、控制字符或以 `-` 开头）。CLI 模式不传递温度与输出上限参数，不覆盖已保存的 API Key 温度。
+4. 每次调用均在 `{memory.dir}/cli-sandbox/run-*` 独立临时空目录中运行，禁用 CLI 内置文件/命令工具与会话落盘，Prompt 全程经 UTF-8 `stdin` 传递，剔除 `LLM_API_KEY`、`EMBEDDING_API_KEY` 与 `SELFANALYST_*` 等内部敏感变量；取消、超时（对话单次 120 秒，plain/摘要遵循调用方超时上限 5 分钟）或应用关闭时递归终止子进程树并清理临时目录。
+5. 本应用绝不读取其他 CLI 应用的本地登录令牌或凭据文件；含邮箱来源会话将 CLI 接收方记为稳定标识 `cli://<backend>`（如 `cli://codex`），跨提供方或切换 CLI 预设仍需明确确认。
+6. Embedding 继续使用独立的 `embedding.*` API Key 配置，不走 CLI 模式；`llm.provider` 与 `llm.cli-*` 均不开放给 Agent 配置工具写入。
+
 ## 输出与本地预算
 
-两种连接的聊天、摘要和生成测试均不发送 `max_tokens`、`max_completion_tokens` 或 `max_output_tokens`
+三种连接的聊天、摘要和生成测试均不发送 `max_tokens`、`max_completion_tokens` 或 `max_output_tokens`
 等输出上限参数；省略参数不等于无限输出。
 旧 `llm.max-tokens` 和 `LLM_MAX_TOKENS` 已退役，现存 TOML 原文可保留但不再生效。模型设置 API 不再接受
 `maxTokens` 更新或恢复继承。每日预算、用量计量、最大迭代数和上下文压缩阈值继续有效。
@@ -109,9 +125,9 @@ Embedding 仍使用独立的 `embedding.*` API Key 配置，不支持 ChatGPT OA
 ## 保存与高级配置
 
 模型表单只更新实际修改的 LLM 字段，保留无关配置、未知合法键、中文注释、空行和换行风格。
-`llm.provider` 默认是 `api-key`，切换后为 `chatgpt`；`llm.chatgpt-account` 与 `llm.chatgpt-model`
-分别保存所选账户标识和模型 ID，默认都为空（这三个键仅从 TOML 配置，没有对应环境变量；不要将令牌填入其中）。
-`llm.proxy` 默认为 `system`，支持 `LLM_PROXY` 环境变量兜底，保存后对新模型/ChatGPT/Embedding 请求即时生效。
+`llm.provider` 默认是 `api-key`，可切换为 `chatgpt` 或 `cli`（支持 `LLM_PROVIDER` 环境变量兜底）；`llm.chatgpt-account` 与 `llm.chatgpt-model`
+分别保存所选账户标识和模型 ID，默认都为空（不要将令牌填入其中）；`llm.cli-backend`（默认 `codex`，`LLM_CLI_BACKEND`）、`llm.cli-command`（默认空，`LLM_CLI_COMMAND`）与 `llm.cli-model`（默认空，`LLM_CLI_MODEL`）保存 CLI 模式选择。
+`llm.proxy` 默认为 `system`，支持 `LLM_PROXY` 环境变量兜底，保存后对新模型/ChatGPT/CLI/Embedding 请求即时生效。
 目标是复杂多行语法或无法安全插入时，保存会拒绝并保留原文，请改用“高级配置”。该限制不影响
 原文 API 对合法 TOML 的既有支持。旧通用结构化端点和 Agent 工具仍不承诺注释保真。
 

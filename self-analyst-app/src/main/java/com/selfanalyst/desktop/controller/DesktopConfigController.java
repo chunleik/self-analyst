@@ -227,6 +227,9 @@ public class DesktopConfigController {
                     "baseUrl", "base-url",
                     "model", "model",
                     "temperature", "temperature",
+                    "cliBackend", "cli-backend",
+                    "cliCommand", "cli-command",
+                    "cliModel", "cli-model",
                     "proxy", "proxy");
             case "events" -> mapKey(rawKey, prefix,
                     "mode", "mode",
@@ -512,6 +515,16 @@ public class DesktopConfigController {
                 ctx.json(Map.of("ok", catalog.ok(), "model", effective.llmChatgptModel(), "code", catalog.code()));
                 return;
             }
+            if ("cli".equals(effective.llmProvider())) {
+                var cliProbe = new com.selfanalyst.llm.cli.CliProbeService(config.memoryDir().resolve("cli-sandbox"));
+                var result = cliProbe.test(
+                        com.selfanalyst.llm.cli.CliBackend.parse(effective.llmCliBackend()),
+                        effective.llmCliCommand(), effective.llmCliModel(), effective.llmProxy());
+                ctx.json(Map.of("ok", Boolean.TRUE.equals(result.get("ok")),
+                        "model", effective.llmCliModel(),
+                        "code", String.valueOf(result.get("code"))));
+                return;
+            }
             String userProvidedKey = body.containsKey("text") ? null : stringOr(body.get("apiKey"), null);
             // If frontend sends a masked key (user didn't type a new one), use stored key
             if (userProvidedKey == null || userProvidedKey.contains("****")) {
@@ -663,6 +676,9 @@ public class DesktopConfigController {
         m.put("provider", field("provider", eff.getProperty("llm.provider", "api-key")));
         m.put("chatgpt-account", field("chatgpt-account", eff.getProperty("llm.chatgpt-account", "")));
         m.put("chatgpt-model", field("chatgpt-model", eff.getProperty("llm.chatgpt-model", "")));
+        m.put("cli-backend", field("cli-backend", eff.getProperty("llm.cli-backend", com.selfanalyst.llm.cli.CliBackend.DEFAULT_ID)));
+        m.put("cli-command", field("cli-command", eff.getProperty("llm.cli-command", "")));
+        m.put("cli-model", field("cli-model", eff.getProperty("llm.cli-model", "")));
         m.put("proxy", field("proxy", eff.getProperty("llm.proxy", ModelProxy.DEFAULT)));
         String rawKey = eff.getProperty("llm.api-key", "");
         m.put("apiKey", field("apiKey", isPlaceholder(rawKey) ? "" : rawKey, true));

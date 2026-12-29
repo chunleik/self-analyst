@@ -236,6 +236,22 @@ API Key 温度或输出 token 上限。`store: false` 不构成对服务端全�
 模型草稿。Embedding 仍由独立 `embedding.*` API Key 客户端处理，可按既有规则继承 `llm.api-key`，
 绝不继承 OAuth 令牌，不因切换 provider 自动启用或热更新；文件采集和标题事实边界保持不变。
 
+### 本地 CLI 模型提供方
+
+`llm.provider` 支持 `api-key`、`chatgpt` 与 `cli` 三种活动连接，切换时各自独立保留配置与凭据。`com.selfanalyst.llm.cli`
+位于现有 `self-analyst-app` 模块内，通过 `CliChatModel`（实现 `io.agentscope.core.model.Model`）将受控本地 CLI
+统一接入既有 `ReActAgent`、`PlainTask`、`LlmRuntimeManager` 租约、`UsageMeter` 与 `MailGuardedModel` 链路，不维护第二套
+Agent 编排引擎。首期内置强类型驱动 `codex`、`antigravity`（`agy`）与 `claude`，并在 `CliDriver` SPI 中预留长驻流扩展边界。
+
+`CliExecutableResolver` 拒绝通用 shell、相对路径、UNC 路径和未受控脚本，通过 `ProcessBuilder` 参数数组直启原生二进制，并在
+Windows 上对已知 npm `.cmd` shim 仅做同包 `node_modules` 内的只读解包（拉起同包 `.exe` 或原生 `node.exe` + `.js`）。
+`CliProcessRunner` 每次在 `{memory.dir}/cli-sandbox/run-*` 独立空目录执行，经 UTF-8 `stdin` 传递大 Prompt，剔除 `LLM_API_KEY`、
+`EMBEDDING_API_KEY` 及 `SELFANALYST_*` 变量，按 `llm.proxy` 注入或清除子进程代理变量，限制单行 2 MiB / 总输出 32 MiB /
+stderr 64 KiB，并在取消、超时（对话 120 秒、plain 上限 5 分钟）或关闭时递归终止后代进程树。带工具对话通过带随机 nonce 边界的
+`CliToolProtocol` 保持本地工具执行与权限审批完全留在 Java 进程内；邮箱出口 `ModelRecipient` 使用稳定 `cli://<backend>` 标识，
+Wiki 检查点指纹基于 `cli:<backend>:<model>` 生成且不含本地路径或凭据；`/desktop/llm-settings/cli/{status,models,test}`
+提供受认证的本地安装检测、模型发现与最小生成测试。
+
 ## 7. 发布结构
 
 ```text

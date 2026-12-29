@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.resolve(fileURLToPath(new URL('../self-analyst-app/src/main/resources/desktop-ui/', import.meta.url)));
-const fields = Object.fromEntries(Object.entries({ baseUrl: 'https://api.openai.com/v1', model: 'demo-model', temperature: 0.7, proxy: 'system' })
+const fields = Object.fromEntries(Object.entries({ provider: 'api-key', baseUrl: 'https://api.openai.com/v1', model: 'demo-model', temperature: 0.7, chatgptAccount: '', chatgptModel: '', cliBackend: 'codex', cliCommand: '', cliModel: '', proxy: 'system' })
   .map(([key, value]) => [key, { effectiveValue: value, savedValue: null, source: 'default' }]));
 const snapshot = { protocol: 'openai-completions', fields, credential: { configured: false, source: 'default', hasUserOverride: false },
   runtime: { application: { llm: { status: 'unavailable', activeWorkCount: 0 } } } };
@@ -29,6 +29,21 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/desktop/llm-settings/discover-models') return json(res, {
       ok: true, code: 'success', models: ['demo-model', 'example-provider/long-model-id-for-layout-verification-' + 'x'.repeat(80)], latencyMs: 12 });
     if (url.pathname === '/desktop/llm-settings/test') return json(res, { ok: false, code: 'not_configured', latencyMs: 0 });
+    if (url.pathname === '/desktop/llm-settings/cli/status') return json(res, {
+      backends: [
+        { id: 'codex', displayName: 'Codex CLI', installed: true, version: '0.179.0', source: 'auto', detectedPath: 'C:\\Users\\demo\\AppData\\Roaming\\npm\\codex.cmd', code: 'installed' },
+        { id: 'antigravity', displayName: 'Antigravity CLI', installed: true, version: '1.6.1', source: 'auto', detectedPath: 'C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe', code: 'installed' },
+        { id: 'claude', displayName: 'Claude Code CLI', installed: false, version: '', source: 'auto', detectedPath: '', code: 'cli_not_found' }
+      ],
+      active: { id: 'codex', displayName: 'Codex CLI', installed: true, version: '0.179.0', source: 'auto', detectedPath: 'C:\\Users\\demo\\AppData\\Roaming\\npm\\codex.cmd', code: 'installed' }
+    });
+    if (url.pathname === '/desktop/llm-settings/cli/models') {
+      let body = ''; for await (const chunk of req) body += chunk;
+      const draft = body ? JSON.parse(body) : {};
+      if (draft.cliBackend === 'antigravity') return json(res, { ok: true, code: 'success', models: ['gemini-4-neon-high', 'gemini-4-carbon-medium', 'claude-sonnet-5-5-medium'], truncated: false, latencyMs: 85 });
+      return json(res, { ok: false, code: 'unsupported_discovery', models: [], truncated: false, latencyMs: 3 });
+    }
+    if (url.pathname === '/desktop/llm-settings/cli/test') return json(res, { ok: true, code: 'success', latencyMs: 420 });
     if (url.pathname === '/desktop/config/raw') return json(res, { text: '# 仅供界面验收\n[llm]\nmodel="demo-model"\n', path: '临时界面假数据/config.toml', exists: true });
     if (url.pathname === '/desktop/config/effective') return json(res, snapshot.runtime);
     if (url.pathname.startsWith('/desktop/')) return json(res, {});

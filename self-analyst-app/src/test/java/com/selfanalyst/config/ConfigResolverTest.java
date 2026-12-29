@@ -193,4 +193,65 @@ class ConfigResolverTest {
         assertThrows(IllegalArgumentException.class,
                 () -> ConfigResolver.resolve(new Properties(), Map.of("LLM_PROXY", "http://user:pass@127.0.0.1:7897")));
     }
+
+    @Test void cliConfigKeysFollowPriorityValidateSyntaxAndStayHotReloadable() {
+        for (String key : List.of("llm.cli-backend", "llm.cli-command", "llm.cli-model")) {
+            assertTrue(SupportedKeys.contains(key), key);
+            assertTrue(ConfigPolicy.LLM.contains(key), key);
+            assertFalse(ConfigPolicy.requiresRestart(key), key);
+        }
+        var defaultSnap = ConfigResolver.resolve(new Properties(), Map.of());
+        assertEquals("api-key", defaultSnap.config().llmProvider());
+        assertEquals("codex", defaultSnap.config().llmCliBackend());
+        assertEquals("", defaultSnap.config().llmCliCommand());
+        assertEquals("", defaultSnap.config().llmCliModel());
+
+        String samplePath = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("win")
+                ? "C:\\Tools\\agy.exe" : "/usr/local/bin/agy";
+        var envSnap = ConfigResolver.resolve(new Properties(), Map.of(
+                "LLM_PROVIDER", "cli",
+                "LLM_CLI_BACKEND", "antigravity",
+                "LLM_CLI_COMMAND", samplePath,
+                "LLM_CLI_MODEL", "gemini-4-neon"));
+        assertEquals("cli", envSnap.config().llmProvider());
+        assertEquals("antigravity", envSnap.config().llmCliBackend());
+        assertEquals(samplePath, envSnap.config().llmCliCommand());
+        assertEquals("gemini-4-neon", envSnap.config().llmCliModel());
+        assertEquals("environment", envSnap.values().get("llm.provider").source());
+        assertEquals("environment", envSnap.values().get("llm.cli-backend").source());
+        assertEquals("environment", envSnap.values().get("llm.cli-command").source());
+        assertEquals("environment", envSnap.values().get("llm.cli-model").source());
+        assertFalse(envSnap.config().embeddingEnabled());
+
+        Properties user = new Properties();
+        user.setProperty("llm.provider", "cli");
+        user.setProperty("llm.cli-backend", "claude");
+        user.setProperty("llm.cli-model", "");
+        var tomlSnap = ConfigResolver.resolve(user, Map.of("LLM_CLI_BACKEND", "codex", "LLM_CLI_MODEL", "gpt-5"));
+        assertEquals("claude", tomlSnap.config().llmCliBackend());
+        assertEquals("", tomlSnap.config().llmCliModel());
+        assertEquals("toml", tomlSnap.values().get("llm.cli-backend").source());
+
+        Properties badBackend = new Properties();
+        badBackend.setProperty("llm.cli-backend", "unknown-cli");
+        assertThrows(IllegalArgumentException.class, () -> ConfigResolver.resolve(badBackend, Map.of()));
+
+        Properties badRelativeCmd = new Properties();
+        badRelativeCmd.setProperty("llm.cli-command", "relative/codex.exe");
+        assertThrows(IllegalArgumentException.class, () -> ConfigResolver.resolve(badRelativeCmd, Map.of()));
+
+        Properties badShellCmd = new Properties();
+        badShellCmd.setProperty("llm.cli-command",
+                System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("win")
+                        ? "C:\\Windows\\System32\\cmd.exe" : "/bin/sh");
+        assertThrows(IllegalArgumentException.class, () -> ConfigResolver.resolve(badShellCmd, Map.of()));
+
+        Properties badUncCmd = new Properties();
+        badUncCmd.setProperty("llm.cli-command", "\\\\server\\share\\codex.exe");
+        assertThrows(IllegalArgumentException.class, () -> ConfigResolver.resolve(badUncCmd, Map.of()));
+
+        Properties badModelFlag = new Properties();
+        badModelFlag.setProperty("llm.cli-model", "--dangerously-skip-permissions");
+        assertThrows(IllegalArgumentException.class, () -> ConfigResolver.resolve(badModelFlag, Map.of()));
+    }
 }

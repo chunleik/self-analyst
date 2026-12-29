@@ -42,13 +42,26 @@ function chatgptProbeText(result) {
   return standard.indexOf(result.code) >= 0 ? t("llm.probe." + result.code) : chatgptErrorText(result.code);
 }
 
+function cliProbeText(result) {
+  if (result.message) return result.message;
+  var code = String(result.code || "");
+  if (code === "success" || code === "unsupported_discovery") return t("llm.probe." + code);
+  var cliCodes = ["cli_not_found", "cli_invalid_command", "cli_auth_required", "cli_model_not_found",
+    "cli_rate_limit", "cli_timeout", "cli_cancelled", "cli_protocol", "cli_response_limit", "cli_exec_failed"];
+  if (cliCodes.indexOf(code) >= 0) return t("llm.cli.error." + code);
+  var validationCodes = ["cliBackend", "cliCommand", "cliModel", "proxy", "invalid_request"];
+  if (validationCodes.indexOf(code) >= 0) return t("error.llmSettings." + code);
+  return t("llm.cli.error.cli_exec_failed");
+}
+
 // 草稿状态独立于配置窗口、TOML 和任何浏览器持久存储。
 function createLlmSettingsModel(request, changed) {
-  var model = { snapshot: null, presets: [], updates: {}, reset: [], credential: { action: "keep" },
+  var model = { snapshot: null, presets: [], cliBackends: [], updates: {}, reset: [], credential: { action: "keep" },
     loading: false, saving: false, error: "", notice: "", candidates: [], probe: {}, busy: {},
-    chatgpt: { status: "signed_out", accounts: [] }, authBusy: false, authError: "", authNotice: "", login: null };
-  var alive = true, generation = 0, controllers = {}, timer = null, authGeneration = 0, authTimer = null, authRead = 0;
-  var defaults = { provider: "api-key", chatgptAccount: "", chatgptModel: "", proxy: "system" };
+    chatgpt: { status: "signed_out", accounts: [] }, authBusy: false, authError: "", authNotice: "", login: null,
+    cliStatus: null, cliStatusBusy: false, cliStatusError: "" };
+  var alive = true, generation = 0, controllers = {}, timer = null, authGeneration = 0, authTimer = null, authRead = 0, cliStatusRead = 0;
+  var defaults = { provider: "api-key", chatgptAccount: "", chatgptModel: "", cliBackend: "codex", cliCommand: "", cliModel: "", proxy: "system" };
   model.field = function (field) { return model.snapshot && model.snapshot.fields[field]
     || { effectiveValue: defaults[field] == null ? "" : defaults[field], source: "default" }; };
   function emit() { if (alive) changed(model); }
@@ -68,7 +81,11 @@ function createLlmSettingsModel(request, changed) {
     if (field === "provider" || field === "chatgptAccount") model.cancelLogin();
     if (String(value) === String(model.field(field).effectiveValue)) delete model.updates[field];
     else model.updates[field] = value;
-    model.error = ""; model.notice = ""; invalidate(); emit();
+    model.error = ""; model.notice = ""; invalidate();
+    if (field === "provider" && value === "cli" && !model.cliStatus && !model.cliStatusBusy) {
+      model.refreshCliStatus();
+    }
+    emit();
   };
   model.inherit = function (field) {
     if (model.saving || model.authBusy === "logout" || !model.snapshot) return;
@@ -91,14 +108,15 @@ function createLlmSettingsModel(request, changed) {
   };
   model.load = function () {
     if (model.authBusy === "logout") return Promise.resolve();
-    model.cancelLogin(); authGeneration++; invalidate(); clearTimeout(timer); var version = generation;
-    model.loading = true; model.error = ""; model.snapshot = null; emit();
-    return Promise.all([request(""), request("/presets").catch(function () { return { presets: [] }; })])
+    model.cancelLogin(); authGeneration++; cliStatusRead++; invalidate(); clearTimeout(timer); var version = generation;
+    model.loading = true; model.error = ""; model.snapshot = null; model.cliStatus = null; model.cliStatusBusy = false; model.cliStatusError = ""; emit();
+    return Promise.all([request(""), request("/presets").catch(function () { return { presets: [], cliBackends: [] }; })])
       .then(function (values) {
         if (!alive || version !== generation) return;
-        model.snapshot = values[0]; model.presets = values[1].presets;
+        model.snapshot = values[0]; model.presets = values[1].presets || []; model.cliBackends = values[1].cliBackends || [];
         model.updates = {}; model.reset = []; model.credential = { action: "keep" }; model.notice = "";
         scheduleRuntime(); model.refreshAuth();
+        if (model.value("provider") === "cli") model.refreshCliStatus();
       }).catch(function (error) { if (alive && version === generation) model.error = error.message; })
       .finally(function () { if (alive && version === generation) { model.loading = false; emit(); } });
   };
@@ -115,9 +133,28 @@ function createLlmSettingsModel(request, changed) {
       }).catch(function (error) { if (alive) model.error = error.message; })
       .finally(function () { if (alive) { model.saving = false; emit(); } });
   };
+  model.refreshCliStatus = function () {
+    if (!alive || !model.snapshot || model.saving) return Promise.resolve();
+    var read = ++cliStatusRead;
+    model.cliStatusBusy = true; model.cliStatusError = ""; emit();
+    var draft = {};
+    if (model.reset.indexOf("cliBackend") < 0) draft.cliBackend = model.value("cliBackend");
+    if (model.reset.indexOf("cliCommand") < 0) draft.cliCommand = model.value("cliCommand");
+    return request("/cli/status", "POST", draft).then(function (result) {
+      if (!alive || read !== cliStatusRead) return;
+      model.cliStatus = result;
+    }).catch(function (error) {
+      if (!alive || read !== cliStatusRead) return;
+      model.cliStatusError = error.code ? cliProbeText({ code: error.code }) : (error.message || t("llm.cli.error.cli_exec_failed"));
+    }).finally(function () {
+      if (alive && read === cliStatusRead) { model.cliStatusBusy = false; emit(); }
+    });
+  };
   model.run = function (kind) {
     if (!model.snapshot || model.saving || model.busy[kind] || model.reset.indexOf("provider") >= 0) return Promise.resolve();
-    var chatgpt = model.value("provider") === "chatgpt";
+    var provider = model.value("provider");
+    var chatgpt = provider === "chatgpt";
+    var cli = provider === "cli";
     if (chatgpt && (model.authBusy || model.login || !model.selectedAccount() || model.reset.indexOf("chatgptAccount") >= 0
         || model.reset.indexOf("chatgptModel") >= 0)) return Promise.resolve();
     var controller = new AbortController(), version = generation;
@@ -132,6 +169,13 @@ function createLlmSettingsModel(request, changed) {
       if (kind === "test") draft.model = model.value("chatgptModel");
       if (Object.prototype.hasOwnProperty.call(model.updates, "proxy")) draft.proxy = model.value("proxy");
       path = kind === "test" ? "/chatgpt/test" : "/chatgpt/models";
+    } else if (cli) {
+      draft = {};
+      if (model.reset.indexOf("cliBackend") < 0) draft.cliBackend = model.value("cliBackend");
+      if (model.reset.indexOf("cliCommand") < 0) draft.cliCommand = model.value("cliCommand");
+      if (kind === "test" && model.reset.indexOf("cliModel") < 0) draft.cliModel = model.value("cliModel");
+      if (Object.prototype.hasOwnProperty.call(model.updates, "proxy")) draft.proxy = model.value("proxy");
+      path = kind === "test" ? "/cli/test" : "/cli/models";
     }
     return request(path, "POST", draft, controller.signal)
       .then(function (result) {
@@ -142,7 +186,8 @@ function createLlmSettingsModel(request, changed) {
         }).filter(function (id) { return typeof id === "string" && id.length > 0; }) : [];
       }).catch(function (error) {
         if (alive && version === generation && !controller.signal.aborted) model.probe[kind] = {
-          ok: false, message: chatgpt ? (error.code === "proxy" ? t("error.llmSettings.proxy") : chatgptErrorText(error.code)) : error.message };
+          ok: false, message: chatgpt ? (error.code === "proxy" ? t("error.llmSettings.proxy") : chatgptErrorText(error.code))
+            : cli ? cliProbeText({ code: error.code, message: error.code ? "" : error.message }) : error.message };
       }).finally(function () {
         if (alive && version === generation && !controller.signal.aborted) {
           model.busy[kind] = false; emit();
@@ -269,7 +314,7 @@ function createLlmSettingsModel(request, changed) {
   };
   model.browserFailed = function () { if (alive && model.login) { model.authError = t("llm.chatgpt.browserFailed"); emit(); } };
   model.destroy = function () {
-    alive = false; model.cancelLogin(); invalidate(); clearTimeout(timer); model.credential = { action: "keep" };
+    alive = false; cliStatusRead++; model.cancelLogin(); invalidate(); clearTimeout(timer); model.credential = { action: "keep" };
   };
   return model;
 }
@@ -300,6 +345,7 @@ function mountLlmSettings(root) {
   var ICONS = {
     key: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>',
     user: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+    terminal: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
     info: '<svg class="llm-callout-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
     play: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>',
     refresh: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>'
@@ -366,6 +412,7 @@ function mountLlmSettings(root) {
     var currentProvider = data.value("provider");
     var providerReset = data.reset.indexOf("provider") >= 0;
     var chatgpt = currentProvider === "chatgpt";
+    var cli = currentProvider === "cli";
     root.querySelectorAll('[data-llm-field="provider"]').forEach(function (radio) {
       radio.checked = radio.value === currentProvider;
       radio.disabled = locked || providerReset;
@@ -390,14 +437,18 @@ function mountLlmSettings(root) {
       pill.disabled = locked;
     });
 
-    ["baseUrl", "model", "temperature", "chatgptModel"].forEach(function (key) {
+    ["baseUrl", "model", "temperature", "chatgptModel", "cliBackend", "cliCommand", "cliModel"].forEach(function (key) {
       var input = root.querySelector('[data-llm-field="' + key + '"]');
+      if (!input) return;
       var resetPending = data.reset.indexOf(key) >= 0;
       if (document.activeElement !== input) input.value = data.value(key);
       input.disabled = locked || resetPending;
       setAttr(input, "data-reset", resetPending ? "true" : null);
       syncFieldMeta(data, key);
     });
+
+    var proxyCliNote = root.querySelector("#llm-proxy-cli-note");
+    if (proxyCliNote) proxyCliNote.hidden = !cli;
 
     var proxyVal = String(data.value("proxy") == null ? "system" : data.value("proxy"));
     var proxyMode = proxyModeOf(proxyVal);
@@ -461,12 +512,12 @@ function mountLlmSettings(root) {
       var result = data.probe[kind];
       var resultEl = root.querySelector("#llm-" + kind + "-result");
       resultEl.textContent = data.busy[kind] ? t("config.testing") : result
-        ? (chatgpt ? chatgptProbeText(result) : result.message || t("llm.probe." + result.code)) + (result.latencyMs != null ? " (" + result.latencyMs + " ms)" : "")
+        ? (chatgpt ? chatgptProbeText(result) : cli ? cliProbeText(result) : result.message || t("llm.probe." + result.code)) + (result.latencyMs != null ? " (" + result.latencyMs + " ms)" : "")
           + (result.truncated ? " · " + t("llm.truncated") : "") : "";
       setAttr(resultEl, "data-tone", data.busy[kind] ? "neutral" : result ? (result.ok ? "success" : "danger") : null);
     });
 
-    var activeModelId = data.value(chatgpt ? "chatgptModel" : "model");
+    var activeModelId = data.value(chatgpt ? "chatgptModel" : cli ? "cliModel" : "model");
     root.querySelector("#llm-models").innerHTML = data.candidates.map(function (id) {
       var selected = id === activeModelId;
       return '<button type="button" class="btn btn-sm btn-outline llm-model-chip" data-llm-action="select-model" data-model-id="' + escHtml(id) + '"'
@@ -494,7 +545,39 @@ function mountLlmSettings(root) {
     }).join("");
 
     renderAuth(data);
+    renderCliStatus(data);
     state.configSaving = data.saving;
+  }
+
+  function renderCliStatus(data) {
+    var pill = root.querySelector("#llm-cli-status-pill");
+    var refreshBtn = root.querySelector('[data-llm-action="refresh-cli-status"]');
+    if (refreshBtn) refreshBtn.disabled = data.saving || data.cliStatusBusy;
+    var activeBackend = data.value("cliBackend");
+    var backends = (data.cliStatus && data.cliStatus.backends) || [];
+    var currentInfo = backends.find(function (b) { return b.id === activeBackend; }) || (data.cliStatus && data.cliStatus.active) || null;
+    if (pill) {
+      var text = data.cliStatusBusy ? t("llm.cli.detecting")
+        : data.cliStatusError ? data.cliStatusError
+        : !currentInfo ? t("llm.cli.notChecked")
+        : currentInfo.installed
+          ? t("llm.cli.installed") + (currentInfo.version ? " v" + currentInfo.version : "")
+          : t("llm.cli.notInstalled");
+      var tone = data.cliStatusBusy ? "amber"
+        : data.cliStatusError ? "danger"
+        : !currentInfo ? "neutral"
+        : currentInfo.installed ? "success" : "danger";
+      pill.textContent = text;
+      setAttr(pill, "data-tone", tone);
+    }
+    var detectedHint = root.querySelector("#llm-cli-detected-path");
+    if (detectedHint) {
+      detectedHint.textContent = currentInfo && currentInfo.installed && currentInfo.detectedPath
+        ? t("llm.cli.detectedPath") + currentInfo.detectedPath
+        : t("llm.cli.commandHint");
+    }
+    var statusErr = root.querySelector("#llm-cli-status-error");
+    if (statusErr) statusErr.textContent = data.cliStatusError || "";
   }
 
   function renderAuth(data) {
@@ -559,9 +642,10 @@ function mountLlmSettings(root) {
   }
 
   function form(data) {
-    function modelField(key) {
+    function modelField(key, placeholder) {
       return '<div class="llm-field">' + fieldHead(key, "llm-" + key)
-        + '<div class="llm-input-row"><input id="llm-' + key + '" class="llm-input-mono" type="text" data-llm-field="' + key + '" value="' + escHtml(data.value(key)) + '">'
+        + '<div class="llm-input-row"><input id="llm-' + key + '" class="llm-input-mono" type="text" data-llm-field="' + key + '" value="' + escHtml(data.value(key)) + '"'
+        + (placeholder ? ' placeholder="' + escHtml(placeholder) + '"' : '') + '>'
         + button("discover", "llm.discover", "btn-outline llm-discover-btn", ICONS.refresh) + '</div></div>';
     }
 
@@ -585,6 +669,13 @@ function mountLlmSettings(root) {
       + '<span class="llm-mode-copy"><span class="llm-mode-title-row"><span class="llm-mode-name">' + escHtml(t("llm.provider.chatgpt")) + '</span>'
       + '<span class="llm-mode-badge llm-mode-badge-preview">' + escHtml(t("llm.provider.chatgptBadge")) + '</span></span>'
       + '<span class="llm-mode-desc">' + escHtml(t("llm.provider.chatgptDesc")) + '</span></span>'
+      + '<span class="llm-radio-dot" aria-hidden="true"></span></label>'
+      + '<label class="llm-mode-card" data-llm-mode-card="cli">'
+      + '<input class="llm-sr-radio" type="radio" name="llm-provider" value="cli" data-llm-field="provider" data-llm-provider-option="cli">'
+      + '<span class="llm-mode-icon">' + ICONS.terminal + '</span>'
+      + '<span class="llm-mode-copy"><span class="llm-mode-title-row"><span class="llm-mode-name">' + escHtml(t("llm.provider.cli")) + '</span>'
+      + '<span class="llm-mode-badge">' + escHtml(t("llm.provider.cliBadge")) + '</span></span>'
+      + '<span class="llm-mode-desc">' + escHtml(t("llm.provider.cliDesc")) + '</span></span>'
       + '<span class="llm-radio-dot" aria-hidden="true"></span></label>'
       + '</div></section>'
 
@@ -622,6 +713,24 @@ function mountLlmSettings(root) {
       + '<p id="llm-auth-error" role="alert"></p><p id="llm-auth-notice" role="status"></p>'
       + '</div></section>'
 
+      + '<section class="llm-card llm-form-section llm-cli" data-llm-provider-section="cli">'
+      + '<div class="llm-card-head"><h4 class="llm-card-title"><span class="config-step">01</span><span>' + escHtml(t("llm.cli.title")) + '</span></h4>'
+      + '<div class="llm-cli-head-actions"><span id="llm-cli-status-pill" class="llm-pill" role="status"></span>'
+      + button("refresh-cli-status", "llm.cli.detect", "btn-outline", ICONS.refresh) + '</div></div>'
+      + '<div class="llm-card-body llm-cli-body">'
+      + '<div class="llm-callout-amber">' + ICONS.info + '<p class="llm-hint">' + escHtml(t("llm.cli.disclosure")) + '</p></div>'
+      + '<div class="llm-field-grid llm-grid-connection">'
+      + '<div class="llm-field">' + fieldHead("cliBackend", "llm-cliBackend")
+      + '<select id="llm-cliBackend" data-llm-field="cliBackend">'
+      + '<option value="codex">' + escHtml(t("llm.cli.backend.codex")) + '</option>'
+      + '<option value="antigravity">' + escHtml(t("llm.cli.backend.antigravity")) + '</option>'
+      + '<option value="claude">' + escHtml(t("llm.cli.backend.claude")) + '</option>'
+      + '</select></div>'
+      + '<div class="llm-field">' + fieldHead("cliCommand", "llm-cliCommand")
+      + '<input id="llm-cliCommand" class="llm-input-mono" type="text" data-llm-field="cliCommand" value="' + escHtml(data.value("cliCommand")) + '" placeholder="' + escHtml(t("llm.cli.commandPlaceholder")) + '">'
+      + '<p id="llm-cli-detected-path" class="llm-hint llm-cli-path-hint"></p></div>'
+      + '</div><p id="llm-cli-status-error" role="alert"></p></div></section>'
+
       + '<section class="llm-card llm-form-section llm-proxy-card">'
       + '<div class="llm-card-head"><h4 class="llm-card-title"><span>' + escHtml(t("llm.proxy")) + '</span></h4>'
       + '<span class="llm-card-meta">' + escHtml(t("llm.proxy.scopeBadge")) + '</span></div>'
@@ -635,7 +744,8 @@ function mountLlmSettings(root) {
       + '<div id="llm-proxy-url-wrap" class="llm-field" hidden>'
       + '<div class="llm-field-head"><label class="llm-field-label" for="llm-proxy">HTTP Proxy</label></div>'
       + '<input id="llm-proxy" class="llm-input-mono" type="text" data-llm-field="proxy" value="" placeholder="' + escHtml(t("llm.proxy.urlPlaceholder")) + '"></div>'
-      + '</div><p id="llm-proxy-hint" class="llm-hint llm-proxy-hint"></p></div></section>'
+      + '</div><p id="llm-proxy-hint" class="llm-hint llm-proxy-hint"></p>'
+      + '<p id="llm-proxy-cli-note" class="llm-hint llm-proxy-hint" hidden>' + escHtml(t("llm.proxy.cliNote")) + '</p></div></section>'
 
       + '<section class="llm-card llm-form-section">'
       + '<div class="llm-card-head"><h4 class="llm-card-title"><span class="config-step">02</span><span>' + escHtml(t("llm.generationSection")) + '</span></h4>'
@@ -644,6 +754,7 @@ function mountLlmSettings(root) {
       + '<div class="llm-model-col">'
       + '<div data-llm-provider-section="api-key">' + modelField("model") + '</div>'
       + '<div data-llm-provider-section="chatgpt">' + modelField("chatgptModel") + '</div>'
+      + '<div data-llm-provider-section="cli">' + modelField("cliModel", t("llm.cli.modelPlaceholder")) + '</div>'
       + '<p id="llm-discover-result" class="llm-discover-status" role="status"></p>'
       + '<div id="llm-models" class="llm-model-candidates"></div></div>'
       + '<div class="llm-field" data-llm-provider-section="api-key">' + fieldHead("temperature", "llm-temperature")
@@ -652,6 +763,8 @@ function mountLlmSettings(root) {
       + '<div class="llm-temp-ticks" aria-hidden="true"><span>' + escHtml(t("llm.temperatureLow")) + '</span><span>' + escHtml(t("llm.temperatureMid")) + '</span><span>' + escHtml(t("llm.temperatureHigh")) + '</span></div></div></div></div>'
       + '<div class="llm-callout-wash" data-llm-provider-section="chatgpt"><div class="llm-callout-title">' + escHtml(t("llm.chatgpt.parametersTitle")) + '</div>'
       + '<p class="llm-hint">' + escHtml(t("llm.chatgpt.parameters")) + '</p></div>'
+      + '<div class="llm-callout-wash" data-llm-provider-section="cli"><div class="llm-callout-title">' + escHtml(t("llm.cli.parametersTitle")) + '</div>'
+      + '<p class="llm-hint">' + escHtml(t("llm.cli.parameters")) + '</p></div>'
       + '</div><p class="llm-hint llm-card-footnote">' + escHtml(t("llm.outputPolicy")) + '</p></div></section>'
 
       + '<div class="llm-grid-bottom">'
@@ -725,11 +838,13 @@ function mountLlmSettings(root) {
       el.setAttribute("aria-pressed", String(show));
     }
     else if (action === "select-model") {
-      var modelFieldKey = model.value("provider") === "chatgpt" ? "chatgptModel" : "model";
+      var prov = model.value("provider");
+      var modelFieldKey = prov === "chatgpt" ? "chatgptModel" : prov === "cli" ? "cliModel" : "model";
       model.change(modelFieldKey, el.dataset.modelId);
       var targetModel = root.querySelector('[data-llm-field="' + modelFieldKey + '"]');
       if (targetModel && typeof targetModel.focus === "function") targetModel.focus();
     }
+    else if (action === "refresh-cli-status") model.refreshCliStatus();
     else if (action === "login" || action === "reconnect") {
       model.startLogin(action === "reconnect" ? model.value("chatgptAccount") : null).then(function (url) {
         if (url && model.login && nativeBrowser()) openLogin(url);
